@@ -94,6 +94,35 @@ function nowMs() { return Date.now() + S.offset; }
 function riyadhDate(addDays) { return new Date(nowMs() + 3 * 3600e3 + (addDays || 0) * 864e5).toISOString().slice(0, 10); }
 function role() { const r = S.boot && S.boot.me.role; return r === 'super' ? 'admin' : r; }
 function isSuper() { return S.boot && S.boot.me.role === 'super'; }
+// الأدمن والمدير العام يقدرون يشتغلون بنفس حسابهم كمندوب أو مطبخ، وآخر اليوم يرجعون للإدارة
+const MODES = {
+  admin: { label: 'الإدارة', icon: 'chart', desc: 'التقارير والماليّة والإعدادات' },
+  runner: { label: 'مندوب', icon: 'car', desc: 'تاخذ طلبات السيارات وتسلّمها' },
+  kitchen: { label: 'مطبخ', icon: 'flame', desc: 'تجهّز الطلبات أول بأول' }
+};
+function modeKey() { return 'tt_mode_' + (S.boot ? S.boot.me.id : ''); }
+function mode() {
+  if (role() !== 'admin') return role();
+  const m = localStorage.getItem(modeKey());
+  return MODES[m] ? m : 'admin';
+}
+function setMode(m) {
+  if (m === mode()) return;
+  localStorage.setItem(modeKey(), m);
+  S._ordersInit = false;
+  renderShell();
+  go(NAV.filter(n => n.roles.includes(mode()))[0].id);
+  updateBadges();
+  toast(m === 'admin' ? 'رجعت لشاشة الإدارة' : 'صرت شغّال ك' + MODES[m].label + ' — ترجع للإدارة من الزر فوق', 'ok', 3500);
+}
+function pickMode() {
+  const cur = mode();
+  modal('وش بتشتغل الحين؟', `<p class="muted small" style="margin:0 0 12px">نفس حسابك، بس تتغيّر الشاشات. ترجع للإدارة متى ما بغيت.</p>
+    <div class="mode-list">${Object.keys(MODES).map(k => `<button type="button" class="mode-opt ${k === cur ? 'on' : ''}" data-m="${k}">
+      <span class="mi">${ic(MODES[k].icon)}</span><span class="grow"><b>${MODES[k].label}</b><span class="small muted">${MODES[k].desc}</span></span>
+      ${k === cur ? `<span class="mc">${ic('check')}</span>` : ''}</button>`).join('')}</div>`);
+  $$('#modal-root .mode-opt').forEach(b => b.onclick = () => { $('#modal-root').innerHTML = ''; setMode(b.dataset.m); });
+}
 function me() { return S.boot.me; }
 function toArDigits(s) { return String(s || '').replace(/[٠-٩]/g, d => d.charCodeAt(0) - 1632).replace(/[۰-۹]/g, d => d.charCodeAt(0) - 1776); }
 function clock(ms) { const d = new Date(ms + 3 * 3600e3); return d.toISOString().slice(11, 16); }
@@ -298,7 +327,7 @@ async function boot() {
     if (!S.truckId) S.truckId = b.truck.id;
     S.byId = null; S.ver = '';
     renderShell();
-    const views = NAV.filter(n => n.roles.includes(role())).map(n => n.id);
+    const views = NAV.filter(n => n.roles.includes(mode())).map(n => n.id);
     const saved = localStorage.getItem('tt_view');
     go(views.includes(saved) ? saved : views[0]);
     startPolling();
@@ -316,13 +345,15 @@ async function reloadBoot() {
 
 function renderShell() {
   const b = S.boot;
-  const navItems = NAV.filter(n => n.roles.includes(role()));
+  const navItems = NAV.filter(n => n.roles.includes(mode()));
+  const m = mode();
   $('#app').innerHTML = `
     <header class="top">
       <div class="grow" style="min-width:0">
         <div class="brand"><span class="mark">${ic('coffee')}</span><span id="brand-name">${esc(b.truck.name)}</span></div>
         <div class="who">${esc(b.me.name)} · ${esc(b.me.roleName)}</div>
       </div>
+      ${role() === 'admin' ? `<button class="mode-btn ${m !== 'admin' ? 'alt' : ''}" id="mode" aria-label="غيّر وضع الشغل">${ic(MODES[m].icon)}<span>${MODES[m].label}</span></button>` : ''}
       ${isSuper() && b.trucks.length > 1 ? `<select id="truck-sel" title="الفرع">${b.trucks.map(t => `<option value="${esc(t.id)}" ${t.id === S.truckId ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>` : ''}
       <button class="icon-btn" id="snd" title="الصوت" aria-label="الصوت">${ic(S.sound ? 'bell' : 'bellOff')}</button>
       <button class="icon-btn" id="out" title="خروج" aria-label="خروج">${ic('logout')}</button>
@@ -331,6 +362,7 @@ function renderShell() {
     <nav class="nav">${navItems.map(n => `<button data-v="${n.id}"><span class="i">${ic(n.icon)}</span>${n.label}<span class="badge hidden" id="bdg-${n.id}"></span></button>`).join('')}</nav>`;
   $$('.nav button').forEach(btn => btn.onclick = () => go(btn.dataset.v));
   $('#out').onclick = logout;
+  if ($('#mode')) $('#mode').onclick = pickMode;
   $('#snd').onclick = () => {
     S.sound = !S.sound; localStorage.setItem('tt_sound', S.sound ? '1' : '0');
     $('#snd').innerHTML = ic(S.sound ? 'bell' : 'bellOff');
@@ -358,6 +390,11 @@ function startPolling() {
   poll();
   S.pollTimer = setInterval(poll, 4000);
 }
+// المتصفح يوقف التبويب اللي في الخلفية: أول ما ترجع له نحدّث فوراً
+function wakeRefresh() { if (!document.hidden && S.token && S.boot) { S.ver = ''; poll(); } }
+document.addEventListener('visibilitychange', wakeRefresh);
+window.addEventListener('focus', wakeRefresh);
+window.addEventListener('pageshow', wakeRefresh);
 function stopPolling() { if (S.pollTimer) clearInterval(S.pollTimer); S.pollTimer = null; }
 
 async function poll() {
@@ -379,15 +416,27 @@ function onOrders(list) {
   if (prev) {
     list.forEach(o => {
       const old = prev[o.id];
-      if (!old && o.status === 'new' && o.runnerId !== me().id && (role() === 'kitchen' || S.view === 'kitchen')) {
+      const m = mode();
+      if (!old && o.runnerId !== me().id && ((o.status === 'new' && (m === 'kitchen' || S.view === 'kitchen')) || m === 'admin')) {
         freshIds.push(o.id);
       }
-      if (old && old.status !== 'ready' && o.status === 'ready' && o.runnerId === me().id) {
+      if (old && old.status !== 'ready' && o.status === 'ready' && (o.runnerId === me().id || m === 'admin')) {
         beep('ready');
-        toast(`✅ طلب #${o.dayNo} جاهز${o.carType ? ' — ' + o.carType : ''}`, 'ready', 5000);
+        toast(`✅ طلب #${o.dayNo} جاهز${o.carType ? ' — ' + o.carType : ''}${o.runnerId !== me().id && o.runnerName ? ' · ' + o.runnerName : ''}`, 'ready', 7000);
+      }
+      // الإدارة تشوف كل حركة لحظة بلحظة
+      if (old && m === 'admin' && o.runnerId !== me().id) {
+        if (!old.paid && o.paid) toast(`طلب #${o.dayNo} انْدفع — ${money(o.total)}`, 'ok', 4000);
+        if (old.status !== 'delivered' && o.status === 'delivered') toast(`طلب #${o.dayNo} تسلّم`, 'ok', 4000);
+        if (old.status !== 'cancelled' && o.status === 'cancelled') toast(`طلب #${o.dayNo} انلغى`, 'bad', 5000);
       }
     });
-    if (freshIds.length) { beep('new'); toast(`🔔 طلب جديد${freshIds.length > 1 ? ' (' + freshIds.length + ')' : ''}`, '', 3000); }
+    if (freshIds.length) {
+      beep('new');
+      const one = map[freshIds[0]];
+      toast(`🔔 طلب جديد${freshIds.length > 1 ? ' (' + freshIds.length + ')' : ` #${one.dayNo} — ${money(one.total)}${one.runnerName ? ' · ' + one.runnerName : ''}`}`, 'ready', 6000);
+    }
+    if (S.view === 'dash') liveDash();
   }
   S.orders = list; S.byId = map;
   updateBadges();
@@ -399,7 +448,13 @@ function onOrders(list) {
 function updateBadges() {
   const setB = (id, n) => { const b = $('#bdg-' + id); if (!b) return; b.textContent = n; b.classList.toggle('hidden', !n); };
   setB('kitchen', S.orders.filter(o => o.status === 'new').length);
-  setB('orders', S.orders.filter(o => o.status === 'ready' && (role() === 'admin' || o.runnerId === me().id)).length);
+  const readyN = S.orders.filter(o => o.status === 'ready' && (mode() === 'admin' || o.runnerId === me().id)).length;
+  setB('orders', readyN);
+  // العدد في عنوان التبويب عشان يبان حتى لو التبويب في الخلفية
+  const n = mode() === 'kitchen' ? S.orders.filter(o => o.status === 'new').length
+    : mode() === 'admin' ? S.orders.filter(o => ['new', 'preparing', 'ready'].includes(o.status)).length : readyN;
+  const base = (S.boot && S.boot.truck.name) || 'شاي وشباتي';
+  document.title = (n ? '(' + n + ') ' : '') + base;
 }
 
 // العدّادات كل ثانية
@@ -643,7 +698,7 @@ async function sendOrder() {
    ===================================================================== */
 
 function viewOrders() {
-  if (role() === 'admin' && !S._ordersInit) { S.ordersFilter = 'all'; S._ordersInit = true; }
+  if (!S._ordersInit) { S.ordersFilter = mode() === 'admin' ? 'all' : 'mine'; S._ordersInit = true; }
   $('#view').innerHTML = `
     <div class="row wrap between" style="margin-bottom:12px">
       <div class="chips" id="of">
@@ -664,6 +719,11 @@ function renderOrdersList() {
   $$('#of .chip').forEach(b => b.classList.toggle('on', b.dataset.f === S.ordersFilter));
   $$('#os .chip').forEach(b => b.classList.toggle('on', b.dataset.s === S.ordersStatus));
   if (!S.byId) { el.innerHTML = '<div class="spin"></div>'; return; }
+  const scope = S.orders.filter(o => S.ordersFilter === 'all' || o.runnerId === me().id);
+  const counts = { active: scope.filter(o => ['new', 'preparing', 'ready'].includes(o.status)).length,
+    delivered: scope.filter(o => o.status === 'delivered').length, cancelled: scope.filter(o => o.status === 'cancelled').length };
+  const labels = { active: 'النشطة', delivered: 'المسلّمة', cancelled: 'الملغية' };
+  $$('#os .chip').forEach(b => { b.textContent = labels[b.dataset.s] + (counts[b.dataset.s] ? ' (' + counts[b.dataset.s] + ')' : ''); });
   const st = S.ordersStatus;
   const rank = { ready: 0, preparing: 1, new: 2 };
   let list = S.orders.filter(o => S.ordersFilter === 'all' || o.runnerId === me().id)
@@ -759,12 +819,12 @@ async function orderAction(act, id) {
       okText: act === 'pay' ? 'تأكيد الدفع' : 'تأكيد الدفع والتسليم', init: payFormInit, noFocus: true,
       onOk: async d => {
         await call('payOrder', Object.assign({ id, deliver: act === 'paydeliver' }, payPayload(d)));
-        toast(act === 'pay' ? 'تم تسجيل الدفع ✅' : `تم تسليم طلب #${o.dayNo} ✅`, 'ok');
+        toast(act === 'pay' ? 'تم تسجيل الدفع ✅' : `تم تسليم طلب #${o.dayNo} — تلاقيه في «المسلّمة»`, 'ok', 3500);
         refresh();
       }
     });
   } else if (act === 'deliver') {
-    try { await call('deliverOrder', { id }); toast(`تم تسليم طلب #${o.dayNo} ✅`, 'ok'); refresh(); }
+    try { await call('deliverOrder', { id }); toast(`تم تسليم طلب #${o.dayNo} — تلاقيه في «المسلّمة»`, 'ok', 3500); refresh(); }
     catch (e) { toast(e.message, 'bad'); }
   } else if (act === 'cancel') {
     modal(`إلغاء طلب #${o.dayNo}`, `
@@ -922,9 +982,15 @@ function bars(rows, fmt) {
     <div class="bt"><div class="bf" style="width:${Math.max(2, r.v / max * 100)}%"></div></div></div>`).join('')}</div>`;
 }
 
-async function loadDash() {
+// اللوحة تتحدّث لحالها أول ما يصير أي طلب أو دفع
+function liveDash() {
+  clearTimeout(S.dashT);
+  S.dashT = setTimeout(() => { if (S.view === 'dash' && !document.hidden) loadDash(true); }, 1200);
+}
+
+async function loadDash(quiet) {
   const [from, to] = presetRange(S.dash.preset);
-  const el = $('#dbody'); el.innerHTML = '<div class="spin"></div>';
+  const el = $('#dbody'); if (!quiet) el.innerHTML = '<div class="spin"></div>';
   try {
     const d = await call('dashboard', { from, to });
     if (S.view !== 'dash') return;
@@ -1018,28 +1084,50 @@ async function admProducts() {
 
 /* ---- الموظفين ---- */
 async function admUsers() {
-  const list = await call('listUsers');
+  // لو فيه أكثر من فود ترك: المدير العام يختار لكل موظف الفرع اللي يشتغل عليه
+  const multi = isSuper() && S.boot.trucks.length > 1;
+  const all = await call('listUsers', { all: multi });
+  if (!multi) S.usersTruck = '';
+  else if (S.usersTruck !== 'all' && !S.boot.trucks.some(t => t.id === S.usersTruck)) S.usersTruck = S.truckId;
+  const list = multi && S.usersTruck !== 'all' ? all.filter(u => u.truckId === S.usersTruck) : all;
   const roleOpts = Object.keys(S.boot.roles).filter(r => r !== 'super' || isSuper());
+  const truckOpts = sel => S.boot.trucks.map(t => `<option value="${esc(t.id)}" ${t.id === sel ? 'selected' : ''}>${esc(t.name)}${t.active ? '' : ' (موقوف)'}</option>`).join('');
   $('#abody').innerHTML = `
     <div class="row between" style="margin-bottom:10px"><div class="muted small">كل موظف يدخل برمزه الخاص (٤-٦ أرقام)</div>
       <button class="btn sm" id="add">${ic('plus')} موظف</button></div>
-    <div class="card">${list.map(u => `<div class="list-row">
+    ${multi ? `<div class="tabs" id="ut"><button class="chip ${S.usersTruck === 'all' ? 'on' : ''}" data-t="all">${ic('users')}كل الفروع (${all.length})</button>
+      ${S.boot.trucks.map(t => `<button class="chip ${S.usersTruck === t.id ? 'on' : ''}" data-t="${esc(t.id)}">${ic('truck')}${esc(t.name)} (${all.filter(u => u.truckId === t.id).length})</button>`).join('')}</div>` : ''}
+    <div class="card">${list.length ? list.map(u => `<div class="list-row">
       <div class="grow"><div class="b">${esc(u.name)} ${u.id === me().id ? '<span class="small muted">(أنت)</span>' : ''} ${u.active ? '' : '<span class="pill st-cancelled">موقوف</span>'}</div>
-        <div class="small muted">${esc(u.roleName)}</div></div>
-      <button class="btn sm line" data-e="${esc(u.id)}">تعديل</button></div>`).join('')}</div>
+        <div class="small muted">${esc(u.roleName)}${multi && u.role !== 'super' ? ` · <span class="u-truck">${ic('truck')}${esc(u.truckName)}</span>` : ''}${u.role === 'super' && multi ? ' · كل الفروع' : ''}</div></div>
+      <button class="btn sm line" data-e="${esc(u.id)}">تعديل</button></div>`).join('') : '<div class="muted">ما فيه موظفين على هالفرع للحين</div>'}</div>
     <div class="card small muted hint">${ic('info')}<div>الأدمن يشوف كل شي ويعدّل. مندوب السيارات ياخذ الطلبات ويقبض. المطبخ يجهّز الطلبات بس.
       لو تبون أدمن واحد بس، غيّروا صلاحية الثاني لـ«مندوب السيارات».</div></div>`;
   const edit = u => {
-    u = u || { name: '', role: 'runner', active: true };
+    u = u || { name: '', role: 'runner', active: true, truckId: S.usersTruck && S.usersTruck !== 'all' ? S.usersTruck : S.truckId };
     modal(u.id ? 'تعديل موظف' : 'موظف جديد', `
       <label>الاسم</label><input name="name" value="${esc(u.name)}" maxlength="40">
       <label>الصلاحية</label><select name="role">${roleOpts.map(r => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${esc(S.boot.roles[r])}</option>`).join('')}</select>
+      ${multi ? `<div id="ut-wrap"><label>يشتغل على الفود ترك</label><select name="userTruck">${truckOpts(u.truckId)}</select></div>` : ''}
       <label>رمز الدخول ${u.id ? '<span class="small">(خلّه فاضي عشان يبقى زي ما هو)</span>' : ''}</label>
       <input name="pin" inputmode="numeric" maxlength="6" placeholder="٤-٦ أرقام">
       <label class="check"><input type="checkbox" name="active" ${u.active ? 'checked' : ''}> مفعّل (يقدر يدخل)</label>`, {
-      onOk: async d => { await call('saveUser', Object.assign({ id: u.id }, d, { pin: toArDigits(d.pin) })); toast('تم الحفظ ✅', 'ok'); admUsers(); }
+      init: f => {
+        // المدير العام يشتغل على كل الفروع، فما يحتاج يختار فرع
+        const rs = $('select[name=role]', f), w = $('#ut-wrap', f);
+        const sync = () => { if (w) w.classList.toggle('hidden', rs.value === 'super'); };
+        rs.onchange = sync; sync();
+      },
+      onOk: async d => {
+        if (d.role === 'super' || !multi) delete d.userTruck;
+        await call('saveUser', Object.assign({ id: u.id }, d, { pin: toArDigits(d.pin) }));
+        const t = d.userTruck && S.boot.trucks.find(x => x.id === d.userTruck);
+        toast(t && d.userTruck !== u.truckId ? `تم الحفظ — ${d.name} صار على «${t.name}»` : 'تم الحفظ ✅', 'ok', 3500);
+        admUsers();
+      }
     });
   };
+  $$('#ut .chip').forEach(b => b.onclick = () => { S.usersTruck = b.dataset.t; admUsers(); });
   $('#add').onclick = () => edit();
   $$('[data-e]').forEach(b => b.onclick = () => edit(list.find(x => x.id === b.dataset.e)));
 }
@@ -1178,6 +1266,7 @@ async function admTrucks() {
     <div class="card">${list.map(t => `<div class="list-row">
       <div class="grow"><div class="b">${esc(t.name)} ${t.id === S.truckId ? '<span class="pill paid">الحالي</span>' : ''} ${t.active ? '' : '<span class="pill st-cancelled">موقوف</span>'}</div>
         <div class="small muted">${t.users} موظف</div></div>
+      <button class="btn sm ghost" data-u="${esc(t.id)}">${ic('users')} الموظفين</button>
       ${t.id !== S.truckId ? `<button class="btn sm ghost" data-g="${esc(t.id)}">انتقل</button>` : ''}
       <button class="btn sm line" data-e="${esc(t.id)}">تعديل</button></div>`).join('')}</div>`;
   $('#add').onclick = () => modal('فرع جديد', `
@@ -1194,6 +1283,7 @@ async function admTrucks() {
       onOk: async d => { await call('saveTruck', Object.assign({ id: t.id }, d)); toast('تم الحفظ ✅', 'ok'); await reloadBoot(); renderShell(); go('admin'); }
     });
   });
+  $$('[data-u]').forEach(b => b.onclick = () => { S.usersTruck = b.dataset.u; S.adminTab = 'users'; go('admin'); });
   $$('[data-g]').forEach(b => b.onclick = () => { S.truckId = b.dataset.g; localStorage.setItem('tt_truck', S.truckId); resetOrderForm(); boot(); });
 }
 

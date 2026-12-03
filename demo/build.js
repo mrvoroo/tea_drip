@@ -1,4 +1,8 @@
-// Builds a self-contained demo page: real Code.gs + real UI, with Apps Script/Sheets simulated in the browser (localStorage).
+// Builds a self-contained demo page from the real Code.gs + real UI.
+// Apps Script / Google Sheets are simulated in the browser. Every change (login, order, status, payment...)
+// is an "operation" saved to the artifact's shared db; each device replays the same operations in the same
+// order with a fixed clock and seeded randomness, so all devices compute identical data.
+// Without the shared db (signed out, or no write access) it falls back to this device only.
 const fs = require('fs');
 const SRC = require('path').join(__dirname, '..', 'apps-script') + '/';
 const inc = f => fs.readFileSync(SRC + f, 'utf8');
@@ -7,30 +11,29 @@ const code = inc('Code.gs');
 const mock = String.raw`
 <script>
 /* ---------- تخزين آمن (لو localStorage مقفول نستخدم الذاكرة) ---------- */
-(function () {
-  let ok = true;
-  try { localStorage.setItem('__t', '1'); localStorage.removeItem('__t'); } catch (e) { ok = false; }
-  if (!ok) {
-    const m = {};
-    const mem = { getItem: k => (k in m ? m[k] : null), setItem: (k, v) => { m[k] = String(v); }, removeItem: k => { delete m[k]; } };
-    try { Object.defineProperty(window, 'localStorage', { value: mem, configurable: true }); } catch (e) { window.__mem = mem; }
-  }
+const LS = (() => {
+  try { localStorage.setItem('__t', '1'); localStorage.removeItem('__t'); return localStorage; }
+  catch (e) { const m = {}; return { getItem: k => (k in m ? m[k] : null), setItem: (k, v) => { m[k] = String(v); }, removeItem: k => { delete m[k]; } }; }
 })();
 
-/* ---------- محاكاة Apps Script و Google Sheets داخل المتصفح ---------- */
 const GAS = (function () {
-  const KEY = 'tt_demo_db_v1';
-  let db;
-  function load() { try { db = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { db = null; } if (!db) db = { sheets: {}, props: {}, cache: {} }; }
-  function save() { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch (e) { } }
-  load();
+  const RealDate = Date, RealMath = Math;
+  let FIXED = null, RNG = null;
+  const clock = () => (FIXED !== null ? FIXED : RealDate.now());
+  class FDate extends RealDate { constructor(...a) { if (a.length) super(...a); else super(clock()); } static now() { return clock(); } }
+  FDate.UTC = RealDate.UTC; FDate.parse = RealDate.parse;
+  const FMath = Object.create(RealMath);
+  FMath.random = () => (RNG ? RNG() : RealMath.random());
+  const mulberry = a => () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = RealMath.imul(a ^ a >>> 15, 1 | a); t = t + RealMath.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+  const hstr = s => { let h = 2166136261; for (let i = 0; i < s.length; i++) h = RealMath.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; };
 
+  /* ---------- محاكاة Google Sheets ---------- */
+  let st = { sheets: {}, props: {}, cache: {} };
   function fmtDate(d, tz, f) {
-    const x = new Date(d.getTime() + (tz === 'UTC' ? 0 : 3) * 3600e3), p = n => String(n).padStart(2, '0');
+    const x = new RealDate(d.getTime() + (tz === 'UTC' ? 0 : 3) * 3600e3), p = n => String(n).padStart(2, '0');
     return f.replace('yyyy', x.getUTCFullYear()).replace('MM', p(x.getUTCMonth() + 1)).replace('dd', p(x.getUTCDate()))
       .replace('HH', p(x.getUTCHours())).replace('mm', p(x.getUTCMinutes())).replace('ss', p(x.getUTCSeconds()));
   }
-  function sh(name) { return db.sheets[name]; }
   function Range(s, r, c, nr, nc) { this.s = s; this.r = r; this.c = c; this.nr = nr; this.nc = nc; }
   Range.prototype.getValues = function () {
     const out = [];
@@ -56,47 +59,50 @@ const GAS = (function () {
     const self = this;
     return { matchEntireCell() { return this; }, findNext() { const v = self.getValues(); for (let i = 0; i < v.length; i++) if (String(v[i][0]) === t) return { getRow: () => self.r + i }; return null; } };
   };
-  function Sheet(name) { if (!db.sheets[name]) db.sheets[name] = { name, data: [], fmt: [], maxRows: 1000 }; this.d = db.sheets[name]; }
+  function Sheet(name) { if (!st.sheets[name]) st.sheets[name] = { name, data: [], fmt: [], maxRows: 1000 }; this.d = st.sheets[name]; }
   Sheet.prototype.getLastRow = function () { const d = this.d.data; for (let i = d.length - 1; i >= 0; i--) if (d[i] && d[i].some(x => x !== '' && x !== null && x !== undefined)) return i + 1; return 0; };
   Sheet.prototype.getMaxRows = function () { return this.d.maxRows; };
   Sheet.prototype.insertRowsAfter = function (a, n) { this.d.maxRows += n; };
   Sheet.prototype.getRange = function (r, c, nr, nc) { return new Range(this.d, r, c, nr || 1, nc || 1); };
   Sheet.prototype.setRightToLeft = Sheet.prototype.setFrozenRows = function () { };
   Sheet.prototype.deleteRow = function (r) { this.d.data.splice(r - 1, 1); this.d.fmt.splice(r - 1, 1); };
-  Sheet.prototype.getLastColumn = function () { return 30; };
   const ss = {
     getId: () => 'DEMO', getUrl: () => '', setSpreadsheetTimeZone() { },
-    getSheetByName: n => (db.sheets[n] ? new Sheet(n) : null), insertSheet: n => new Sheet(n),
-    getSheets: () => Object.keys(db.sheets).map(n => new Sheet(n)), deleteSheet() { }
+    getSheetByName: n => (st.sheets[n] ? new Sheet(n) : null), insertSheet: n => new Sheet(n),
+    getSheets: () => Object.keys(st.sheets).map(n => new Sheet(n)), deleteSheet() { }
   };
   function hashBytes(s) {
     const out = []; let h1 = 0x811c9dc5, h2 = 0x1234567;
-    for (let k = 0; k < 32; k++) { for (let i = 0; i < s.length; i++) { h1 = Math.imul(h1 ^ s.charCodeAt(i), 16777619) >>> 0; h2 = Math.imul(h2 + s.charCodeAt(i) + k, 2246822519) >>> 0; } const b = (h1 ^ (h2 >>> 7) ^ k) & 255; out.push(b > 127 ? b - 256 : b); }
+    for (let k = 0; k < 32; k++) { for (let i = 0; i < s.length; i++) { h1 = RealMath.imul(h1 ^ s.charCodeAt(i), 16777619) >>> 0; h2 = RealMath.imul(h2 + s.charCodeAt(i) + k, 2246822519) >>> 0; } const b = (h1 ^ (h2 >>> 7) ^ k) & 255; out.push(b > 127 ? b - 256 : b); }
     return out;
   }
   const SpreadsheetApp = { openById: () => ss, getActiveSpreadsheet: () => ss, create: () => ss };
   const PropertiesService = { getScriptProperties: () => ({
-    getProperty: k => (k in db.props ? db.props[k] : null), setProperty: (k, v) => { db.props[k] = String(v); },
-    deleteProperty: k => { delete db.props[k]; }, getProperties: () => Object.assign({}, db.props) }) };
+    getProperty: k => (k in st.props ? st.props[k] : null), setProperty: (k, v) => { st.props[k] = String(v); },
+    deleteProperty: k => { delete st.props[k]; }, getProperties: () => Object.assign({}, st.props) }) };
   const CacheService = { getScriptCache: () => ({
-    get: k => (db.cache[k] && db.cache[k].e > Date.now() ? db.cache[k].v : null),
-    put: (k, v, s) => { db.cache[k] = { v, e: Date.now() + (s || 600) * 1000 }; },
-    remove: k => { delete db.cache[k]; }, removeAll: ks => ks.forEach(k => { delete db.cache[k]; }) }) };
+    get: k => (st.cache[k] && st.cache[k].e > clock() ? st.cache[k].v : null),
+    put: (k, v, s) => { st.cache[k] = { v, e: clock() + (s || 600) * 1000 }; },
+    remove: k => { delete st.cache[k]; }, removeAll: ks => ks.forEach(k => { delete st.cache[k]; }) }) };
   const LockService = { getScriptLock: () => ({ tryLock: () => true, waitLock() { }, releaseLock() { } }) };
   const Utilities = {
     formatDate: fmtDate, sleep() { }, DigestAlgorithm: { SHA_256: 1 }, Charset: { UTF_8: 1 },
-    getUuid: () => 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); }),
+    getUuid: () => 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = FMath.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); }),
     computeDigest: (a, s) => hashBytes(s)
   };
   const Logger = { log() { } };
   const HtmlService = {};
 
-  /* ======== Code.gs الأصلي بدون أي تعديل ======== */
-  __CODE__
-  /* ============================================= */
+  /* ======== Code.gs الأصلي بدون أي تعديل (الوقت والعشوائية متحكَّم فيهم عشان كل الأجهزة تطلع نفس النتيجة) ======== */
+  const G = (function (Date, Math) {
+    __CODE__
+    return { api, setup };
+  })(FDate, FMath);
+  /* ============================================================================================================ */
 
   function seed() {
-    setup();
+    G.setup();
+    const api = G.api;
     const sup = api('login', null, { pin: '1111' }).data.token;
     const run = api('login', null, { pin: '3333' }).data.token;
     const kit = api('login', null, { pin: '4444' }).data.token;
@@ -111,33 +117,137 @@ const GAS = (function () {
       { carType: 'يوكن', plate: 'ا ب ج 1234', pay: { method: 'card' }, items: [{ productId: id('شاي حليب'), qty: 3, sugar: 'stevia' }], go: 'delivered' },
       { carType: 'لاندكروزر', plate: 'ح د ط 7788', phone: '0533334444', pay: { method: 'transfer' }, items: [{ productId: id('شاي أحمر'), qty: 2, sugar: 'none' }, { productId: id('شباتي نوتيلا'), qty: 2 }], go: 'delivered' },
       { carType: 'كامري', plate: 'رسع5521', pay: { method: 'cash' }, items: [{ productId: id('كرك'), qty: 2, sugar: 'extra' }], go: 'delivered' },
-      { carType: 'هايلكس', pay: { method: 'card' }, items: [{ productId: id('شاي مغربي بالنعناع'), qty: 1 }, { productId: id('شباتي زعتر'), qty: 1, note: 'حار' }], go: 'ready' },
-      { carType: 'سوناتا', plate: 'م ن و 3030', pay: { method: 'cash' }, items: [{ productId: id('شاي أخضر'), qty: 2 }], go: 'preparing' },
-      { pay: { method: 'transfer', transferTo: '0509876543' }, items: [{ productId: id('كرك'), qty: 1, sugar: 'stevia' }, { productId: id('شباتي لبنة'), qty: 1 }], go: 'new' }
+      { carType: 'هايلكس', pay: { method: 'card' }, items: [{ productId: id('شاي مغربي بالنعناع'), qty: 1 }, { productId: id('شباتي زعتر'), qty: 1, note: 'حار' }], go: 'ready' }
     ];
     orders.forEach(o => {
       const r = api('createOrder', run, o).data;
-      if (o.go === 'new') return;
       api('setStatus', kit, { id: r.id, status: 'preparing' });
-      if (o.go === 'preparing') return;
       api('setStatus', kit, { id: r.id, status: 'ready' });
-      if (o.go === 'ready') return;
-      api('deliverOrder', run, { id: r.id });
+      if (o.go === 'delivered') api('deliverOrder', run, { id: r.id });
     });
-    ['logout'].forEach(a => { api(a, sup); api(a, run); api(a, kit); });
+    api('logout', sup); api('logout', run); api('logout', kit);
   }
 
-  return {
-    call(a, t, p) { load(); if (!db.props.SHEET_ID) { seed(); } const r = api(a, t, p); save(); return r; },
-    reset() { try { localStorage.removeItem(KEY); localStorage.removeItem('tt_token'); localStorage.removeItem('tt_truck'); localStorage.removeItem('tt_view'); } catch (e) { } location.reload(); }
-  };
+  /* ---------- محرّك العمليات ---------- */
+  const READ = new Set(['bootstrap', 'active', 'lookupCustomer', 'shiftPreview', 'listShifts', 'dashboard', 'listUsers',
+    'listProducts', 'listPayAccounts', 'listExpenses', 'listCustomers', 'listLog', 'listTrucks']);
+  let epoch = null, applied = [], lastTs = 0, remote = [];
+  const pending = new Map();
+  let MODE = 'loading', dbc = null, canWrite = true, unsubOps = null, started = false, readyResolve;
+  const ready = new Promise(r => { readyResolve = r; });
+
+  function within(ts, seedNum, fn) { FIXED = ts; RNG = mulberry(seedNum); try { return fn(); } finally { FIXED = null; RNG = null; } }
+  function rebuild() {
+    if (!epoch) return;
+    const list = [{ id: '__seed' }].concat(remote.concat([...pending.values()].filter(o => o.e === epoch.n && !remote.some(r => r.id === o.id)))
+      .sort((a, b) => (a.ts - b.ts) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)));
+    const prefixOk = applied.length > 0 && applied.length <= list.length && applied.every((id, i) => list[i].id === id);
+    if (!prefixOk) {
+      st = { sheets: {}, props: {}, cache: {} };
+      within(epoch.ts, epoch.n * 7919 + 1, seed);
+      applied = ['__seed']; lastTs = epoch.ts;
+    }
+    for (let i = applied.length; i < list.length; i++) {
+      const op = list[i];
+      within(op.ts, hstr(op.id), () => G.api(op.a, op.t, op.p));
+      applied.push(op.id); lastTs = Math.max(lastTs, op.ts);
+    }
+  }
+  function kick() { try { if (typeof S !== 'undefined' && S.token) { S.ver = ''; poll(); } } catch (e) { } }
+  function setStatus(text) { const el = document.getElementById('demo-sync'); if (el) el.textContent = text; }
+
+  function call(a, t, p) {
+    if (READ.has(a)) return G.api(a, t, p);
+    const ts = Math.max(RealDate.now(), lastTs + 1);
+    const op = { id: ts.toString(36) + RealMath.random().toString(36).slice(2, 8), e: epoch.n, ts, a, t: t || null, p: JSON.parse(JSON.stringify(p || {})) };
+    const res = within(op.ts, hstr(op.id), () => G.api(a, t, p));
+    if (!res || !res.ok) { rebuild(); return res; }   // ما نحفظ العمليات اللي فشلت
+    pending.set(op.id, op); applied.push(op.id); lastTs = ts;
+    persist(op);
+    return res;
+  }
+  function persist(op) {
+    if (MODE === 'shared' && canWrite) {
+      dbc.collection('ops').doc(op.id).set(op).catch(e => {
+        if (e && e.code === 'invalid_argument') { canWrite = false; setStatus('تقدر تشوف البيانات المشتركة، بس تغييراتك تبقى على جهازك'); saveLocal(); }
+      });
+    } else saveLocal();
+  }
+
+  /* ---------- وضع الجهاز الواحد ---------- */
+  const LKEY = 'tt_demo_ops_v2';
+  function saveLocal() {
+    if (MODE === 'shared') return;
+    try { LS.setItem(LKEY, JSON.stringify({ epoch, ops: [...pending.values()] })); } catch (e) { }
+  }
+  function loadLocal() {
+    let saved = null; try { saved = JSON.parse(LS.getItem(LKEY) || 'null'); } catch (e) { }
+    epoch = (saved && saved.epoch) || { n: 1, ts: RealDate.now() };
+    pending.clear(); ((saved && saved.ops) || []).forEach(o => pending.set(o.id, o));
+    remote = []; applied = []; rebuild();
+  }
+  function startLocal(why) {
+    if (started) return;
+    started = true; MODE = 'local';
+    if (unsubOps) unsubOps();
+    loadLocal(); saveLocal();
+    setStatus(why === 'signed-out' ? 'على هذا الجهاز فقط — سجّل دخولك في Claude عشان التزامن بين الأجهزة' : 'على هذا الجهاز فقط');
+    window.addEventListener('storage', e => { if (e.key === LKEY) { loadLocal(); kick(); } });
+    readyResolve();
+  }
+
+  /* ---------- وضع التزامن بين الأجهزة ---------- */
+  function subscribeOps() {
+    if (unsubOps) unsubOps();
+    remote = []; applied = [];
+    unsubOps = dbc.collection('ops').where('e', '==', epoch.n).onSnapshot(q => {
+      remote = q.docs.map(d => d.data());
+      remote.forEach(o => pending.delete(o.id));
+      rebuild();
+      if (!started) { started = true; MODE = 'shared'; setStatus('متزامن بين الأجهزة ✓'); readyResolve(); }
+      else kick();
+    }, () => startLocal('error'));
+  }
+  async function init() {
+    try { dbc = await window.claude.use('db'); } catch (e) { dbc = null; }
+    if (!dbc) return startLocal('signed-out');
+    const timer = setTimeout(() => startLocal('timeout'), 10000);
+    const epRef = dbc.doc('meta/epoch');
+    epRef.onSnapshot(s => {
+      if (!s.exists) {
+        if (!s.metadata.fromCache) epRef.set({ n: 1, ts: RealDate.now() }).catch(() => { clearTimeout(timer); startLocal('ro'); });
+        return;
+      }
+      clearTimeout(timer);
+      const ep = s.data();
+      if (MODE === 'local') return;
+      if (!epoch || ep.n !== epoch.n) {
+        const changed = !!epoch;
+        epoch = { n: ep.n, ts: ep.ts };
+        pending.clear();
+        subscribeOps();
+        if (changed) kick();
+      }
+    }, () => { clearTimeout(timer); startLocal('error'); });
+  }
+  if (window.claude && window.claude.use) init(); else startLocal('signed-out');
+
+  async function reset() {
+    const next = { n: (epoch ? epoch.n : 0) + 1, ts: RealDate.now() };
+    try { ['tt_token', 'tt_truck', 'tt_view'].forEach(k => TAB.removeItem(k)); } catch (e) { }
+    if (MODE === 'shared' && canWrite) { try { await dbc.doc('meta/epoch').set(next); } catch (e) { } }
+    else { try { LS.setItem(LKEY, JSON.stringify({ epoch: next, ops: [] })); } catch (e) { } }
+    location.reload();
+  }
+
+  return { call, ready, reset };
 })();
 
 window.google = { script: { get run() {
   let ok = () => {}, fail = () => {};
   const r = {
     withSuccessHandler(f) { ok = f; return r; }, withFailureHandler(f) { fail = f; return r; },
-    api(a, t, p) { setTimeout(() => { try { ok(JSON.parse(JSON.stringify(GAS.call(a, t, p)))); } catch (e) { console.error(e); fail(e); } }, 120); }
+    api(a, t, p) { GAS.ready.then(() => setTimeout(() => { try { ok(JSON.parse(JSON.stringify(GAS.call(a, t, p)))); } catch (e) { console.error(e); fail(e); } }, 60)); }
   };
   return r;
 } } };
@@ -148,27 +258,30 @@ window.google = { script: { get run() {
   -webkit-backdrop-filter:blur(14px); backdrop-filter:blur(14px); text-align:center; line-height:1.8}
 #demo b{color:#fff; font-family:var(--f-disp); letter-spacing:1px}
 #demo button{margin-top:4px; color:#bae6fd; text-decoration:underline; font-size:12px}
+#demo-sync{display:inline-block; margin-top:2px; padding:1px 10px; border-radius:999px; background:rgba(255,255,255,.12); color:#fff; font-weight:600}
 body:has(.login) #demo{display:block}
 </style>
 `;
 
 const hint = `<div id="demo">نسخة تجريبية — جرّب الرموز:<br>
 <b>1111</b> مدير عام · <b>2222</b> أدمن · <b>3333</b> مندوب · <b>4444</b> مطبخ<br>
-<span style="opacity:.8">افتح المطبخ والمندوب في تبويبين عشان تشوف الطلبات توصل</span><br>
+<span id="demo-sync">جاري الاتصال…</span><br>
 <button onclick="GAS.reset()">إعادة ضبط البيانات</button></div>`;
 
+function demoApp() {
+  // كل تبويب/جهاز له دخول مستقل (sessionStorage)
+  let a = inc('App.html');
+  a = a.replace(/localStorage\.(getItem|setItem|removeItem)\('tt_(token|truck|view)'/g, (m, f, k) => 'TAB.' + f + "('tt_" + k + "'");
+  a = a.split('localStorage.getItem(modeKey())').join('TAB.getItem(modeKey())').split('localStorage.setItem(modeKey()').join('TAB.setItem(modeKey()');
+  return a.replace('<script>', '<script>\nconst TAB = (() => { try { sessionStorage.setItem("__t","1"); return sessionStorage; } catch (e) { const m = {}; return { getItem: k => (k in m ? m[k] : null), setItem: (k, v) => { m[k] = String(v); }, removeItem: k => { delete m[k]; } }; } })();');
+}
+
+// TAB is needed by GAS.reset, so the App script (which defines it) must load first is not required: reset runs on click.
 let html = inc('Index.html')
   .replace("<?!= include('Styles'); ?>", () => inc('Styles.html'))
   .replace('<base target="_top">', '<title>شاي وشباتي — تجربة</title>\n  <meta name="viewport" content="width=device-width, initial-scale=1">')
   .replace('<div id="toast"></div>', () => '<div id="toast"></div>\n  ' + hint)
   .replace("<?!= include('App'); ?>", () => mock.replace('__CODE__', () => code) + demoApp());
-function demoApp() {
-  // في التجربة: كل تبويب له دخول مستقل (sessionStorage) عشان تجرب المطبخ والمندوب مع بعض
-  let a = inc('App.html');
-  const n0 = (a.match(/localStorage\.(getItem|setItem|removeItem)\('tt_(token|truck|view)'/g) || []).length;
-  a = a.replace(/localStorage\.(getItem|setItem|removeItem)\('tt_(token|truck|view)'/g, (m, f, k) => 'TAB.' + f + "('tt_" + k + "'");
-  console.log('tab-scoped storage calls:', n0);
-  return a.replace('<script>', '<script>\nconst TAB = (() => { try { sessionStorage.setItem("__t","1"); return sessionStorage; } catch (e) { const m = {}; return { getItem: k => (k in m ? m[k] : null), setItem: (k, v) => { m[k] = String(v); }, removeItem: k => { delete m[k]; } }; } })();');
-}
-fs.writeFileSync(__dirname + '/index.html', html);
-console.log('built', html.length, 'bytes');
+const out = process.argv[2] || require('path').join(__dirname, 'index.html');
+fs.writeFileSync(out, html);
+console.log('built', html.length, 'bytes ->', out);

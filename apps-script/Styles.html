@@ -61,6 +61,24 @@ label{display:block; font-weight:600; font-size:13px; color:var(--ink-2); margin
 .top .who{font-size:12px; color:#9cc9e6; margin-inline-start:48px; margin-top:-4px}
 .top select{width:auto; padding:7px 12px; border-radius:12px; border:1px solid rgba(255,255,255,.12); background:rgba(255,255,255,.08); color:#fff; font-weight:600; font-size:14px}
 .top select option{color:var(--ink)}
+/* على الجوال: اختيار الفرع ينزل سطر لحاله عشان اسم الفرع يبان كامل */
+@media (max-width:560px){ .top{flex-wrap:wrap; row-gap:8px} .top #truck-sel{order:10; flex:1 1 100%; width:100%} }
+.mode-btn{display:flex; align-items:center; gap:6px; height:40px; padding:0 12px; border-radius:12px; flex:none; font-weight:700; font-size:14px;
+  background:rgba(255,255,255,.07); border:1px solid rgba(255,255,255,.14); color:#e0f2fe; transition:background .2s, transform .15s var(--ease)}
+.mode-btn .ic{width:18px; height:18px} .mode-btn:active{transform:scale(.94)}
+.mode-btn.alt{background:#fff; color:var(--sky-800); border-color:#fff; box-shadow:0 6px 16px -8px rgba(0,0,0,.5)}
+.u-truck{display:inline-flex; align-items:center; gap:4px; color:var(--sky-700); font-weight:600}
+.u-truck .ic{width:14px; height:14px}
+.mode-list{display:grid; gap:10px}
+.mode-opt{display:flex; align-items:center; gap:12px; width:100%; text-align:start; padding:14px; border-radius:18px; border:1.5px solid #e2ecf3; background:#fff;
+  transition:border-color .2s, background .2s, transform .15s var(--ease)}
+.mode-opt:active{transform:scale(.98)}
+.mode-opt b{display:block; font-size:16px; margin-bottom:2px}
+.mode-opt .mi{width:44px; height:44px; border-radius:14px; display:grid; place-items:center; background:var(--sky-50); color:var(--sky-700); flex:none}
+.mode-opt.on{border-color:var(--sky-500); background:var(--sky-50)}
+.mode-opt.on .mi{background:var(--grad); color:#fff}
+.mode-opt .mc{color:var(--sky-600)} .mode-opt .mc .ic{width:22px; height:22px}
+@media (max-width:380px){ .mode-btn span{display:none} .mode-btn{padding:0 10px} }
 .icon-btn{width:40px; height:40px; border-radius:12px; background:rgba(255,255,255,.07); border:1px solid rgba(255,255,255,.10); color:#e0f2fe;
   display:grid; place-items:center; flex:none; transition:background .2s, transform .15s var(--ease)}
 .icon-btn:hover{background:rgba(255,255,255,.14)} .icon-btn:active{transform:scale(.92)}

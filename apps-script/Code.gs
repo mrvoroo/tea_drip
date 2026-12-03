@@ -730,9 +730,14 @@ const ACTIONS = {
 
   /* ---------- الإدارة ---------- */
 
-  listUsers: { roles: R_ADM, run: function (ctx) {
-    return cached_('Users').filter(function (u) { return u.truckId === ctx.truckId; }).map(function (u) {
-      return { id: u.id, name: u.name, role: u.role, roleName: ROLES[u.role], active: bool_(u.active), createdAt: u.createdAt };
+  listUsers: { roles: R_ADM, run: function (ctx, p) {
+    // المدير العام يقدر يشوف موظفين كل الفروع مع اسم الفرع اللي شغالين عليه
+    const all = !!(p && p.all) && ctx.user.role === 'super';
+    const names = {};
+    cached_('Trucks').forEach(function (t) { names[t.id] = t.name; });
+    return cached_('Users').filter(function (u) { return all || u.truckId === ctx.truckId; }).map(function (u) {
+      return { id: u.id, name: u.name, role: u.role, roleName: ROLES[u.role], active: bool_(u.active), createdAt: u.createdAt,
+        truckId: u.truckId, truckName: names[u.truckId] || '' };
     });
   } },
 
@@ -750,26 +755,38 @@ const ACTIONS = {
       if (users.some(function (u) { return u.pinHash === h && u.id !== p.id; })) throw err_('هذا الرمز مستخدم، اختر رمز ثاني');
     }
     const active = p.active !== false;
-    let res;
+    const isSup = ctx.user.role === 'super';
+    // الفود ترك اللي يشتغل عليها الموظف: المدير العام يختار أي فرع، والأدمن فرعه بس
+    const trucks = cached_('Trucks');
+    let target = ctx.truckId;
+    if (isSup && p.userTruck) {
+      if (!trucks.some(function (t) { return t.id === p.userTruck; })) throw err_('الفرع مو موجود');
+      target = p.userTruck;
+    }
+    const truckName = function (id) { const t = trucks.filter(function (x) { return x.id === id; })[0]; return t ? t.name : ''; };
+    let res, moved = '';
     withLock_(function () {
       if (p.id) {
         const u = findRow_('Users', p.id);
-        if (!u || u.truckId !== ctx.truckId) throw err_('المستخدم مو موجود');
-        if (u.role === 'super' && ctx.user.role !== 'super') throw err_('ما تقدر تعدّل المدير العام');
-        const after = users.map(function (x) { return x.id === u.id ? { truckId: x.truckId, role: p.role, active: active } : x; });
-        const admins = after.filter(function (x) { return x.truckId === ctx.truckId && (x.role === 'admin' || x.role === 'super') && bool_(x.active); });
-        if (!admins.length) throw err_('لازم يبقى أدمن واحد على الأقل');
+        if (!u || (!isSup && u.truckId !== ctx.truckId)) throw err_('المستخدم مو موجود');
+        if (u.role === 'super' && !isSup) throw err_('ما تقدر تعدّل المدير العام');
+        const dest = (isSup && p.userTruck) ? target : u.truckId;
+        const after = users.map(function (x) { return x.id === u.id ? { truckId: dest, role: p.role, active: active } : x; });
+        const admins = after.filter(function (x) { return x.truckId === u.truckId && (x.role === 'admin' || x.role === 'super') && bool_(x.active); });
+        if (!admins.length) throw err_('لازم يبقى أدمن واحد على الأقل في «' + truckName(u.truckId) + '»');
         const patch = { name: name, role: p.role, active: active };
         if (h) patch.pinHash = h;
+        if (dest !== u.truckId) { patch.truckId = dest; moved = truckName(dest); }
         update_('Users', u._row, patch);
         res = u.id;
       } else {
         if (!h) throw err_('اكتب رمز الدخول');
         res = id_('U');
-        append_('Users', { id: res, truckId: ctx.truckId, name: name, role: p.role, pinHash: h, active: active, createdAt: now_() });
+        append_('Users', { id: res, truckId: target, name: name, role: p.role, pinHash: h, active: active, createdAt: now_() });
+        if (target !== ctx.truckId) moved = truckName(target);
       }
     });
-    log_(ctx, p.id ? 'تعديل مستخدم' : 'إضافة مستخدم', name + ' — ' + ROLES[p.role] + (active ? '' : ' (موقوف)'));
+    log_(ctx, p.id ? 'تعديل مستخدم' : 'إضافة مستخدم', name + ' — ' + ROLES[p.role] + (moved ? ' — على «' + moved + '»' : '') + (active ? '' : ' (موقوف)'));
     return res;
   } },
 
