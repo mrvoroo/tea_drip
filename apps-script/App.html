@@ -345,7 +345,8 @@ function go(view) {
   S.view = view; localStorage.setItem('tt_view', view);
   $$('.nav button').forEach(b => b.classList.toggle('on', b.dataset.v === view));
   window.scrollTo(0, 0);
-  const v = $('#view'); if (v) { v.classList.remove('view-in'); void v.offsetWidth; v.classList.add('view-in'); }
+  if (S.sbObs) { S.sbObs.disconnect(); S.sbObs = null; }
+  const v = $('#view'); if (v) { v.style.paddingBottom = ''; v.classList.remove('view-in'); void v.offsetWidth; v.classList.add('view-in'); }
   const fn = { order: viewOrder, orders: viewOrders, kitchen: viewKitchen, shift: viewShift, dash: viewDash, admin: viewAdmin }[view];
   if (fn) fn();
 }
@@ -429,6 +430,7 @@ function viewOrder() {
     S.pay.account = def ? def.number : '';
   }
   $('#view').innerHTML = `
+    <div class="order-layout"><div class="ol-main">
     <div class="card">
       ${stitle('car', 'السيارة <span class="opt">اختياري</span>')}
       <div class="car-grid">
@@ -441,12 +443,18 @@ function viewOrder() {
     </div>
     ${stitle('coffee', 'المنتجات')}
     <div class="prods" id="prods"></div>
-    <div class="card" id="cart-card" style="margin-top:14px"></div>
-    <div class="card" id="pay-card"></div>
-    <div class="sendbar"><div class="in">
-      <div><div class="lbl">الإجمالي</div><div class="tot" id="tot">0 ر.س</div></div>
-      <button class="btn lg" id="send">${ic('send')}<span>أرسل للمطبخ</span></button>
+    </div><div class="ol-side">
+    <div class="card" id="cart-card"></div>
+    <div class="sendbar"><div class="in" id="sb">
+      <div class="seg" id="paychips" role="radiogroup" aria-label="طريقة الدفع"></div>
+      <div id="payextra"></div>
+      <div class="send-row">
+        <div><div class="lbl">الإجمالي</div><div class="tot" id="tot">0 ر.س</div></div>
+        <button class="btn lg" id="send">${ic('send')}<span>أرسل للمطبخ</span></button>
+      </div>
+    </div></div>
     </div></div>`;
+  fitSendbar();
 
   let t = null;
   const onCar = () => {
@@ -530,22 +538,33 @@ function renderCart() {
   $('#tot').textContent = money(cartTotal());
 }
 
+// الشريط السفلي ثابت فوق التنقّل: نخلي مساحة تحته بقد طوله عشان ما يغطي أي شي
+function fitSendbar() {
+  if (S.sbObs) S.sbObs.disconnect();
+  const sb = $('#sb'), view = $('#view');
+  if (!sb || !view) return;
+  const apply = () => {
+    const nav = $('.nav');
+    const fixed = getComputedStyle(sb.parentElement).position === 'fixed';
+    view.style.paddingBottom = ((fixed ? sb.offsetHeight : 0) + (nav ? nav.offsetHeight : 0) + 40) + 'px';
+  };
+  apply();
+  if (window.ResizeObserver) { S.sbObs = new ResizeObserver(apply); S.sbObs.observe(sb); }
+}
+
 function renderPay() {
   const accs = S.boot.payAccounts;
   const m = S.pay.method;
   const useOther = m === 'transfer' && (S.pay.account === '__other' || !accs.length);
-  $('#pay-card').innerHTML = `
-    ${stitle('wallet', 'الدفع')}
-    <div class="chips">
-      ${[['cash', 'كاش', 'cash'], ['card', 'شبكة', 'card'], ['transfer', 'تحويل', 'phone']].map(([v, l, i]) => `<button class="chip ${m === v ? 'on' : ''}" data-m="${v}">${ic(i)}${l}</button>`).join('')}
-    </div>
-    ${m === 'transfer' ? `
-      ${accs.length ? `<label>محوّل على</label><select id="acc">
-        ${accs.map(a => `<option value="${esc(a.number)}" ${S.pay.account === a.number ? 'selected' : ''}>${esc(a.label)} — ${esc(a.number)}</option>`).join('')}
+  $('#paychips').innerHTML = [['cash', 'كاش', 'cash'], ['card', 'شبكة', 'card'], ['transfer', 'تحويل', 'phone']]
+    .map(([v, l, i]) => `<button class="${m === v ? 'on' : ''}" data-m="${v}" role="radio" aria-checked="${m === v}">${ic(i)}<span>${l}</span></button>`).join('');
+  $('#payextra').innerHTML = m === 'transfer' ? `<div class="pay-extra">
+      ${accs.length ? `<select id="acc" aria-label="محوّل على">
+        ${accs.map(a => `<option value="${esc(a.number)}" ${S.pay.account === a.number ? 'selected' : ''}>محوّل على: ${esc(a.label)} — ${esc(a.number)}</option>`).join('')}
         <option value="__other" ${S.pay.account === '__other' ? 'selected' : ''}>رقم ثاني…</option></select>` : ''}
-      ${useOther ? `<label>الرقم اللي تم التحويل عليه</label><input id="accOther" inputmode="numeric" placeholder="رقم الجوال أو الآيبان" value="${esc(S.pay.other)}">` : ''}
-    ` : ''}`;
-  $$('#pay-card [data-m]').forEach(b => b.onclick = () => { S.pay.method = b.dataset.m; renderPay(); });
+      ${useOther ? `<input id="accOther" inputmode="numeric" placeholder="الرقم اللي تم التحويل عليه" value="${esc(S.pay.other)}">` : ''}
+    </div>` : '';
+  $$('#paychips [data-m]').forEach(b => b.onclick = () => { S.pay.method = b.dataset.m; renderPay(); });
   const acc = $('#acc');
   if (acc) {
     if (!S.pay.account) S.pay.account = acc.value;
