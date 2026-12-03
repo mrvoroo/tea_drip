@@ -271,8 +271,8 @@ const hint = `<div id="demo">نسخة تجريبية — جرّب الرموز:<
 function demoApp() {
   // كل تبويب/جهاز له دخول مستقل (sessionStorage)
   let a = inc('App.html');
-  a = a.replace(/localStorage\.(getItem|setItem|removeItem)\('tt_(token|truck|view)'/g, (m, f, k) => 'TAB.' + f + "('tt_" + k + "'");
-  a = a.split('localStorage.getItem(modeKey())').join('TAB.getItem(modeKey())').split('localStorage.setItem(modeKey()').join('TAB.setItem(modeKey()');
+  a = a.replace(/STORE\.(getItem|setItem|removeItem)\('tt_(token|truck|view)'/g, (m, f, k) => 'TAB.' + f + "('tt_" + k + "'");
+  a = a.split('STORE.getItem(modeKey())').join('TAB.getItem(modeKey())').split('STORE.setItem(modeKey()').join('TAB.setItem(modeKey()');
   return a.replace('<script>', '<script>\nconst TAB = (() => { try { sessionStorage.setItem("__t","1"); return sessionStorage; } catch (e) { const m = {}; return { getItem: k => (k in m ? m[k] : null), setItem: (k, v) => { m[k] = String(v); }, removeItem: k => { delete m[k]; } }; } })();');
 }
 

@@ -45,11 +45,21 @@
     var APP_URL = 'https://script.google.com/macros/s/AKfycbyfoJ9x0xPplSc-K7pncbnEyUS8wWVEwc6saJkvWMjmgYAYisZFXiti6fyjRc1CsfW-/exec';
     var frame = document.getElementById('app'), splash = document.getElementById('splash');
     document.getElementById('direct').href = APP_URL;
-    frame.addEventListener('load', function () { splash.classList.add('gone'); });
+    var ready = false;
+    // النظام يرسل إشارة أول ما يشتغل داخل الصفحة
+    window.addEventListener('message', function (e) {
+      if (e.data && e.data.tt === 'ready') {
+        ready = true; splash.classList.add('gone');
+      }
+    });
+    // لو الصفحة حمّلت بس النظام ما اشتغل داخلها (المتصفح أو جوجل منع العرض داخل موقع ثاني) نفتح النظام مباشرة
+    frame.addEventListener('load', function () {
+      setTimeout(function () { if (!ready) location.replace(APP_URL); }, 7000);
+    });
     frame.src = APP_URL;
-    // لو النت ضعيف أو المتصفح منع العرض داخل الصفحة نعطيه زر يفتح الرابط مباشرة
+    // لو النت ضعيف نعطيه زر يفتح الرابط مباشرة
     setTimeout(function () {
-      if (!splash.classList.contains('gone')) {
+      if (!ready) {
         splash.classList.add('slow');
         document.getElementById('msg').textContent = 'التحميل طوّل شوي… تقدر تفتح النظام مباشرة';
       }

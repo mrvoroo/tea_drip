@@ -1,18 +1,25 @@
 <script>
+/* التخزين: لو المتصفح مانع التخزين (مثلاً النظام معروض داخل موقع ثاني والكوكيز مقفولة) نستخدم الذاكرة بدل ما يوقف النظام */
+const STORE = (() => {
+  try { const s = window.localStorage; s.setItem('__tt', '1'); s.removeItem('__tt'); return s; }
+  catch (e) { const m = {}; return { getItem: k => (k in m ? m[k] : null), setItem: (k, v) => { m[k] = String(v); }, removeItem: k => { delete m[k]; } }; }
+})();
+// لو النظام معروض داخل صفحة GitHub Pages نبلّغها إنه اشتغل
+try { if (window.top !== window.self) window.top.postMessage({ tt: 'ready' }, '*'); } catch (e) { }
 /* =====================================================================
    نظام الفود ترك — الواجهة
    ===================================================================== */
 
 const S = {
-  token: localStorage.getItem('tt_token') || '',
-  truckId: localStorage.getItem('tt_truck') || '',
+  token: STORE.getItem('tt_token') || '',
+  truckId: STORE.getItem('tt_truck') || '',
   boot: null, view: '',
   orders: [], byId: null, ver: '', offset: 0, polling: false, pollTimer: null,
   cart: [], car: { carType: '', plate: '', phone: '' }, customer: null, custLookupFor: '',
   pay: { method: '', account: '', other: '' },
   ordersFilter: 'mine', ordersStatus: 'active',
   dash: { preset: 'today', from: '', to: '' }, adminTab: 'products',
-  sound: localStorage.getItem('tt_sound') !== '0', pin: ''
+  sound: STORE.getItem('tt_sound') !== '0', pin: ''
 };
 
 const CAR_TYPES = ['كامري', 'كورولا', 'يارس', 'لاندكروزر', 'برادو', 'هايلكس', 'فورتشنر', 'يوكن', 'تاهو', 'سييرا', 'سوبربان',
@@ -103,12 +110,12 @@ const MODES = {
 function modeKey() { return 'tt_mode_' + (S.boot ? S.boot.me.id : ''); }
 function mode() {
   if (role() !== 'admin') return role();
-  const m = localStorage.getItem(modeKey());
+  const m = STORE.getItem(modeKey());
   return MODES[m] ? m : 'admin';
 }
 function setMode(m) {
   if (m === mode()) return;
-  localStorage.setItem(modeKey(), m);
+  STORE.setItem(modeKey(), m);
   S._ordersInit = false;
   renderShell();
   go(NAV.filter(n => n.roles.includes(mode()))[0].id);
@@ -282,8 +289,8 @@ async function doLogin() {
   const go = $('.keypad .go'); go.disabled = true; go.textContent = '...';
   try {
     const r = await call('login', { pin: S.pin });
-    S.token = r.token; localStorage.setItem('tt_token', S.token);
-    S.truckId = ''; localStorage.removeItem('tt_truck');
+    S.token = r.token; STORE.setItem('tt_token', S.token);
+    S.truckId = ''; STORE.removeItem('tt_truck');
     await boot();
   } catch (e) {
     S.pin = ''; updateDots();
@@ -295,7 +302,7 @@ async function doLogin() {
 
 function logoutLocal() {
   S.token = ''; S.boot = null; S.byId = null; S.ver = ''; S.orders = [];
-  localStorage.removeItem('tt_token');
+  STORE.removeItem('tt_token');
   renderLogin();
 }
 
@@ -328,7 +335,7 @@ async function boot() {
     S.byId = null; S.ver = '';
     renderShell();
     const views = NAV.filter(n => n.roles.includes(mode())).map(n => n.id);
-    const saved = localStorage.getItem('tt_view');
+    const saved = STORE.getItem('tt_view');
     go(views.includes(saved) ? saved : views[0]);
     startPolling();
   } catch (e) {
@@ -364,17 +371,17 @@ function renderShell() {
   $('#out').onclick = logout;
   if ($('#mode')) $('#mode').onclick = pickMode;
   $('#snd').onclick = () => {
-    S.sound = !S.sound; localStorage.setItem('tt_sound', S.sound ? '1' : '0');
+    S.sound = !S.sound; STORE.setItem('tt_sound', S.sound ? '1' : '0');
     $('#snd').innerHTML = ic(S.sound ? 'bell' : 'bellOff');
     unlockAudio(); if (S.sound) beep('ready');
     toast(S.sound ? 'الصوت شغّال' : 'الصوت مقفول');
   };
   const sel = $('#truck-sel');
-  if (sel) sel.onchange = () => { S.truckId = sel.value; localStorage.setItem('tt_truck', S.truckId); resetOrderForm(); boot(); };
+  if (sel) sel.onchange = () => { S.truckId = sel.value; STORE.setItem('tt_truck', S.truckId); resetOrderForm(); boot(); };
 }
 
 function go(view) {
-  S.view = view; localStorage.setItem('tt_view', view);
+  S.view = view; STORE.setItem('tt_view', view);
   $$('.nav button').forEach(b => b.classList.toggle('on', b.dataset.v === view));
   window.scrollTo(0, 0);
   if (S.sbObs) { S.sbObs.disconnect(); S.sbObs = null; }
@@ -1284,7 +1291,7 @@ async function admTrucks() {
     });
   });
   $$('[data-u]').forEach(b => b.onclick = () => { S.usersTruck = b.dataset.u; S.adminTab = 'users'; go('admin'); });
-  $$('[data-g]').forEach(b => b.onclick = () => { S.truckId = b.dataset.g; localStorage.setItem('tt_truck', S.truckId); resetOrderForm(); boot(); });
+  $$('[data-g]').forEach(b => b.onclick = () => { S.truckId = b.dataset.g; STORE.setItem('tt_truck', S.truckId); resetOrderForm(); boot(); });
 }
 
 /* ---------------- البداية ---------------- */
