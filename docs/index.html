@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <title>شاي وشباتي</title>
+  <meta name="description" content="نظام طلبات الفود ترك — شاي وشباتي">
+  <meta name="theme-color" content="#082f49">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="شاي وشباتي">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <style>
+    html, body { margin: 0; height: 100%; background: #082f49; overflow: hidden; }
+    #app { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; display: block; background: #f3f8fc; }
+    #splash {
+      position: fixed; inset: 0; z-index: 2; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px;
+      background: radial-gradient(120% 80% at 50% 0%, #0c4a6e 0%, #082f49 60%, #051d2e 100%); color: #e0f2fe;
+      font-family: "IBM Plex Sans Arabic", system-ui, -apple-system, "Segoe UI", Tahoma, sans-serif;
+      transition: opacity .45s ease; padding: 24px; text-align: center;
+    }
+    #splash.gone { opacity: 0; pointer-events: none; }
+    #splash img { width: 84px; height: 84px; border-radius: 24px; box-shadow: 0 18px 40px -12px rgba(14, 165, 233, .55); animation: pulse 1.6s ease-in-out infinite; }
+    #splash h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -.3px; }
+    #splash p { margin: 0; font-size: 14px; color: #9cc9e6; }
+    #splash a { display: none; margin-top: 6px; padding: 12px 20px; border-radius: 14px; background: #fff; color: #075985; font-weight: 700; text-decoration: none; }
+    #splash.slow a { display: inline-block; }
+    @keyframes pulse { 50% { transform: scale(.94); opacity: .85; } }
+    @media (prefers-reduced-motion: reduce) { #splash img { animation: none; } }
+  </style>
+</head>
+<body>
+  <div id="splash">
+    <img src="icon.svg" alt="">
+    <h1>شاي وشباتي</h1>
+    <p id="msg">جاري التحميل…</p>
+    <a id="direct" target="_top" rel="noopener">افتح النظام مباشرة</a>
+  </div>
+  <iframe id="app" title="شاي وشباتي" allow="autoplay; clipboard-write; fullscreen"></iframe>
+  <script>
+    // رابط النظام على Apps Script — لو سويت نشر جديد برابط مختلف غيّره هنا بس
+    var APP_URL = 'https://script.google.com/macros/s/AKfycbyfoJ9x0xPplSc-K7pncbnEyUS8wWVEwc6saJkvWMjmgYAYisZFXiti6fyjRc1CsfW-/exec';
+    var frame = document.getElementById('app'), splash = document.getElementById('splash');
+    document.getElementById('direct').href = APP_URL;
+    frame.addEventListener('load', function () { splash.classList.add('gone'); });
+    frame.src = APP_URL;
+    // لو النت ضعيف أو المتصفح منع العرض داخل الصفحة نعطيه زر يفتح الرابط مباشرة
+    setTimeout(function () {
+      if (!splash.classList.contains('gone')) {
+        splash.classList.add('slow');
+        document.getElementById('msg').textContent = 'التحميل طوّل شوي… تقدر تفتح النظام مباشرة';
+      }
+    }, 12000);
+  </script>
+</body>
+</html>
