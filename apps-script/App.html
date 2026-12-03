@@ -1,0 +1,1109 @@
+<script>
+/* =====================================================================
+   نظام الفود ترك — الواجهة
+   ===================================================================== */
+
+const S = {
+  token: localStorage.getItem('tt_token') || '',
+  truckId: localStorage.getItem('tt_truck') || '',
+  boot: null, view: '',
+  orders: [], byId: null, ver: '', offset: 0, polling: false, pollTimer: null,
+  cart: [], car: { carType: '', plate: '', phone: '' }, customer: null, custLookupFor: '',
+  pay: { method: '', account: '', other: '' },
+  ordersFilter: 'mine', ordersStatus: 'active',
+  dash: { preset: 'today', from: '', to: '' }, adminTab: 'products',
+  sound: localStorage.getItem('tt_sound') !== '0', pin: ''
+};
+
+const CAR_TYPES = ['كامري', 'كورولا', 'يارس', 'لاندكروزر', 'برادو', 'هايلكس', 'فورتشنر', 'يوكن', 'تاهو', 'سييرا', 'سوبربان',
+  'أكسنت', 'النترا', 'سوناتا', 'توسان', 'سنتافي', 'أكورد', 'سيفيك', 'باترول', 'صني', 'ددسن', 'التيما', 'إكسبلورر',
+  'تورس', 'رينج روفر', 'لكزس', 'مرسيدس', 'بي إم دبليو', 'جيب', 'شانجان', 'جيلي', 'إم جي', 'كيا'];
+const SUGAR_CHIPS = [['', 'عادي'], ['extra', 'زيادة'], ['stevia', 'ستيفيا'], ['none', 'بدون']];
+
+/* ---------------- أدوات ---------------- */
+
+const $ = (sel, el) => (el || document).querySelector(sel);
+const $$ = (sel, el) => Array.from((el || document).querySelectorAll(sel));
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function money(n) { n = Math.round((Number(n) || 0) * 100) / 100; return n.toLocaleString('en-US', { maximumFractionDigits: 2 }) + ' ر.س'; }
+function num(n) { return (Math.round((Number(n) || 0) * 100) / 100).toLocaleString('en-US', { maximumFractionDigits: 2 }); }
+function nowMs() { return Date.now() + S.offset; }
+function riyadhDate(addDays) { return new Date(nowMs() + 3 * 3600e3 + (addDays || 0) * 864e5).toISOString().slice(0, 10); }
+function role() { const r = S.boot && S.boot.me.role; return r === 'super' ? 'admin' : r; }
+function isSuper() { return S.boot && S.boot.me.role === 'super'; }
+function me() { return S.boot.me; }
+function toArDigits(s) { return String(s || '').replace(/[٠-٩]/g, d => d.charCodeAt(0) - 1632).replace(/[۰-۹]/g, d => d.charCodeAt(0) - 1776); }
+function clock(ms) { const d = new Date(ms + 3 * 3600e3); return d.toISOString().slice(11, 16); }
+function elapsed(fromMs) {
+  const s = Math.max(0, Math.floor((nowMs() - fromMs) / 1000));
+  const m = Math.floor(s / 60); const h = Math.floor(m / 60);
+  return h ? h + ':' + String(m % 60).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0') : m + ':' + String(s % 60).padStart(2, '0');
+}
+
+function call(action, payload) {
+  payload = payload || {};
+  if (S.truckId) payload.truckId = S.truckId;
+  return new Promise((resolve, reject) => {
+    google.script.run
+      .withSuccessHandler(res => {
+        if (!res || !res.ok) {
+          if (res && res.auth) logoutLocal();
+          reject(new Error(res ? res.error : 'صار خطأ'));
+          return;
+        }
+        resolve(res.data);
+      })
+      .withFailureHandler(() => reject(new Error('فيه مشكلة في الاتصال، تأكد من النت')))
+      .api(action, S.token, payload);
+  });
+}
+
+function toast(msg, kind, ms) {
+  const el = document.createElement('div');
+  el.className = 'toast ' + (kind || '');
+  el.textContent = msg;
+  $('#toast').appendChild(el);
+  setTimeout(() => el.remove(), ms || 2600);
+}
+
+/* ---------------- الصوت ---------------- */
+
+let actx = null;
+function unlockAudio() {
+  try {
+    if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+    if (actx.state === 'suspended') actx.resume();
+  } catch (e) { /* المتصفح ما يدعم */ }
+}
+document.addEventListener('pointerdown', unlockAudio);
+
+function beep(kind) {
+  if (navigator.vibrate) navigator.vibrate(kind === 'ready' ? [200, 100, 200] : [300]);
+  if (!S.sound || !actx) return;
+  const tones = kind === 'ready' ? [880, 1175, 1568] : [660, 880, 660, 880];
+  tones.forEach((f, i) => {
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.type = 'sine'; o.frequency.value = f; o.connect(g); g.connect(actx.destination);
+    const t = actx.currentTime + i * 0.18;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.5, t + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
+    o.start(t); o.stop(t + 0.17);
+  });
+}
+
+/* ---------------- المودال ---------------- */
+
+function modal(title, body, opts) {
+  opts = opts || {};
+  const root = $('#modal-root');
+  root.innerHTML = `<div class="modal-bg"><form class="modal" autocomplete="off">
+      <h2>${esc(title)}</h2>${body}
+      <div class="err"></div>
+      <div class="acts">
+        ${opts.onOk ? `<button type="submit" class="btn ${opts.danger ? 'bad' : ''}">${esc(opts.okText || 'حفظ')}</button>` : ''}
+        <button type="button" class="btn line" data-close>${esc(opts.cancelText || (opts.onOk ? 'إلغاء' : 'إغلاق'))}</button>
+      </div></form></div>`;
+  const form = $('form', root);
+  const close = () => { root.innerHTML = ''; };
+  $('.modal-bg', root).addEventListener('click', e => { if (e.target.classList.contains('modal-bg')) close(); });
+  $('[data-close]', root).onclick = close;
+  form.onsubmit = async e => {
+    e.preventDefault();
+    if (!opts.onOk) return close();
+    const btn = $('button[type=submit]', form);
+    btn.disabled = true; $('.err', form).textContent = '';
+    try { const keep = await opts.onOk(formData(form), form); if (keep !== true) close(); }
+    catch (err) { $('.err', form).textContent = err.message; btn.disabled = false; }
+  };
+  if (opts.init) opts.init(form);
+  const first = $('input:not([type=checkbox]):not([type=hidden])', form);
+  if (first && !opts.noFocus) setTimeout(() => first.focus(), 80);
+  return form;
+}
+
+function formData(form) {
+  const o = {};
+  $$('input,select,textarea', form).forEach(el => {
+    if (!el.name) return;
+    o[el.name] = el.type === 'checkbox' ? el.checked : el.value.trim();
+  });
+  return o;
+}
+
+function confirmBox(title, text, okText, danger) {
+  return new Promise(resolve => {
+    modal(title, `<p class="muted">${esc(text)}</p>`, { okText: okText || 'تأكيد', danger: danger, onOk: () => resolve(true), noFocus: true });
+    $('[data-close]').addEventListener('click', () => resolve(false));
+  });
+}
+
+/* =====================================================================
+   الدخول
+   ===================================================================== */
+
+function renderLogin(msg) {
+  stopPolling();
+  S.pin = '';
+  $('#app').innerHTML = `
+    <div class="login">
+      <div class="logo">☕</div>
+      <h1>هلا والله 👋</h1>
+      <p>دخّل رمزك عشان تبدأ</p>
+      <div class="dots" id="dots">${'<i></i>'.repeat(6)}</div>
+      <div class="keypad">
+        ${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => `<button data-k="${n}">${n}</button>`).join('')}
+        <button data-k="del">⌫</button><button data-k="0">0</button><button data-k="go" class="go">دخول</button>
+      </div>
+      <div class="err" id="lerr">${esc(msg || '')}</div>
+    </div>`;
+  $$('.keypad button').forEach(b => b.onclick = () => pinKey(b.dataset.k));
+  updateDots();
+}
+
+function updateDots() { $$('#dots i').forEach((d, i) => d.classList.toggle('on', i < S.pin.length)); }
+
+async function pinKey(k) {
+  if (k === 'del') S.pin = S.pin.slice(0, -1);
+  else if (k === 'go') return doLogin();
+  else if (S.pin.length < 6) S.pin += k;
+  $('#lerr').textContent = '';
+  updateDots();
+}
+
+document.addEventListener('keydown', e => {
+  if (!$('.keypad')) return;
+  if (/^[0-9٠-٩]$/.test(e.key)) pinKey(toArDigits(e.key));
+  else if (e.key === 'Backspace') pinKey('del');
+  else if (e.key === 'Enter') pinKey('go');
+});
+
+async function doLogin() {
+  if (S.pin.length < 4) { $('#lerr').textContent = 'الرمز من 4 إلى 6 أرقام'; return; }
+  const go = $('.keypad .go'); go.disabled = true; go.textContent = '...';
+  try {
+    const r = await call('login', { pin: S.pin });
+    S.token = r.token; localStorage.setItem('tt_token', S.token);
+    S.truckId = ''; localStorage.removeItem('tt_truck');
+    await boot();
+  } catch (e) {
+    S.pin = ''; updateDots();
+    $('#lerr').textContent = e.message;
+    $('#dots').classList.remove('shake'); void $('#dots').offsetWidth; $('#dots').classList.add('shake');
+    go.disabled = false; go.textContent = 'دخول';
+  }
+}
+
+function logoutLocal() {
+  S.token = ''; S.boot = null; S.byId = null; S.ver = ''; S.orders = [];
+  localStorage.removeItem('tt_token');
+  renderLogin();
+}
+
+async function logout() {
+  if (!(await confirmBox('تسجيل الخروج', 'أكيد تبي تطلع؟', 'خروج', true))) return;
+  call('logout').catch(() => {});
+  logoutLocal();
+}
+
+/* =====================================================================
+   التشغيل والهيكل
+   ===================================================================== */
+
+const NAV = [
+  { id: 'order', label: 'طلب جديد', icon: '➕', roles: ['runner', 'admin'] },
+  { id: 'orders', label: 'الطلبات', icon: '🚗', roles: ['runner', 'admin'] },
+  { id: 'kitchen', label: 'المطبخ', icon: '🫖', roles: ['kitchen', 'admin'] },
+  { id: 'shift', label: 'الوردية', icon: '💵', roles: ['runner', 'admin'] },
+  { id: 'dash', label: 'اللوحة', icon: '📊', roles: ['admin'] },
+  { id: 'admin', label: 'الإدارة', icon: '⚙️', roles: ['admin'] }
+];
+
+async function boot() {
+  $('#app').innerHTML = '<div class="spin"></div>';
+  try {
+    const b = await call('bootstrap');
+    S.boot = b;
+    S.offset = b.serverNow - Date.now();
+    if (!S.truckId) S.truckId = b.truck.id;
+    S.byId = null; S.ver = '';
+    renderShell();
+    const views = NAV.filter(n => n.roles.includes(role())).map(n => n.id);
+    const saved = localStorage.getItem('tt_view');
+    go(views.includes(saved) ? saved : views[0]);
+    startPolling();
+  } catch (e) {
+    if (S.token) $('#app').innerHTML = `<div class="empty"><div class="e">😕</div><p>${esc(e.message)}</p><button class="btn" onclick="boot()">جرّب مرة ثانية</button></div>`;
+  }
+}
+
+async function reloadBoot() {
+  const b = await call('bootstrap');
+  S.boot = b;
+  S.offset = b.serverNow - Date.now();
+  $('#brand-name').textContent = b.truck.name;
+}
+
+function renderShell() {
+  const b = S.boot;
+  const navItems = NAV.filter(n => n.roles.includes(role()));
+  $('#app').innerHTML = `
+    <header class="top">
+      <div class="grow" style="min-width:0">
+        <div class="brand">☕ <span id="brand-name">${esc(b.truck.name)}</span></div>
+        <div class="who">${esc(b.me.name)} · ${esc(b.me.roleName)}</div>
+      </div>
+      ${isSuper() && b.trucks.length > 1 ? `<select id="truck-sel" title="الفرع">${b.trucks.map(t => `<option value="${esc(t.id)}" ${t.id === S.truckId ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>` : ''}
+      <button class="icon-btn" id="snd" title="الصوت">${S.sound ? '🔔' : '🔕'}</button>
+      <button class="icon-btn" id="out" title="خروج">🚪</button>
+    </header>
+    <main id="view"></main>
+    <nav class="nav">${navItems.map(n => `<button data-v="${n.id}"><span class="i">${n.icon}</span>${n.label}<span class="badge hidden" id="bdg-${n.id}"></span></button>`).join('')}</nav>`;
+  $$('.nav button').forEach(btn => btn.onclick = () => go(btn.dataset.v));
+  $('#out').onclick = logout;
+  $('#snd').onclick = () => {
+    S.sound = !S.sound; localStorage.setItem('tt_sound', S.sound ? '1' : '0');
+    $('#snd').textContent = S.sound ? '🔔' : '🔕';
+    unlockAudio(); if (S.sound) beep('ready');
+    toast(S.sound ? 'الصوت شغّال' : 'الصوت مقفول');
+  };
+  const sel = $('#truck-sel');
+  if (sel) sel.onchange = () => { S.truckId = sel.value; localStorage.setItem('tt_truck', S.truckId); resetOrderForm(); boot(); };
+}
+
+function go(view) {
+  S.view = view; localStorage.setItem('tt_view', view);
+  $$('.nav button').forEach(b => b.classList.toggle('on', b.dataset.v === view));
+  window.scrollTo(0, 0);
+  const fn = { order: viewOrder, orders: viewOrders, kitchen: viewKitchen, shift: viewShift, dash: viewDash, admin: viewAdmin }[view];
+  if (fn) fn();
+}
+
+/* ---------------- التحديث التلقائي ---------------- */
+
+function startPolling() {
+  stopPolling();
+  poll();
+  S.pollTimer = setInterval(poll, 4000);
+}
+function stopPolling() { if (S.pollTimer) clearInterval(S.pollTimer); S.pollTimer = null; }
+
+async function poll() {
+  if (S.polling || !S.token || !S.boot) return;
+  S.polling = true;
+  try {
+    const r = await call('active', { ver: S.ver });
+    S.offset = r.serverNow - Date.now();
+    if (!r.same) { S.ver = r.ver; onOrders(r.orders); }
+  } catch (e) { /* نحاول المرة الجاية */ }
+  S.polling = false;
+}
+
+function onOrders(list) {
+  const prev = S.byId;
+  const map = {};
+  list.forEach(o => map[o.id] = o);
+  const freshIds = [];
+  if (prev) {
+    list.forEach(o => {
+      const old = prev[o.id];
+      if (!old && o.status === 'new' && o.runnerId !== me().id && (role() === 'kitchen' || S.view === 'kitchen')) {
+        freshIds.push(o.id);
+      }
+      if (old && old.status !== 'ready' && o.status === 'ready' && o.runnerId === me().id) {
+        beep('ready');
+        toast(`✅ طلب #${o.dayNo} جاهز${o.carType ? ' — ' + o.carType : ''}`, 'ready', 5000);
+      }
+    });
+    if (freshIds.length) { beep('new'); toast(`🔔 طلب جديد${freshIds.length > 1 ? ' (' + freshIds.length + ')' : ''}`, '', 3000); }
+  }
+  S.orders = list; S.byId = map;
+  updateBadges();
+  if (S.view === 'orders') renderOrdersList();
+  if (S.view === 'kitchen') renderKitchen(freshIds);
+}
+
+function updateBadges() {
+  const setB = (id, n) => { const b = $('#bdg-' + id); if (!b) return; b.textContent = n; b.classList.toggle('hidden', !n); };
+  setB('kitchen', S.orders.filter(o => o.status === 'new').length);
+  setB('orders', S.orders.filter(o => o.status === 'ready' && (role() === 'admin' || o.runnerId === me().id)).length);
+}
+
+// العدّادات كل ثانية
+setInterval(() => {
+  if (!S.boot) return;
+  const lim = S.boot.settings.alertMinutes * 60000;
+  $$('[data-since]').forEach(el => {
+    const since = Number(el.dataset.since);
+    el.textContent = elapsed(since);
+    el.classList.toggle('late', el.dataset.watch === '1' && nowMs() - since > lim);
+  });
+}, 1000);
+
+/* =====================================================================
+   طلب جديد
+   ===================================================================== */
+
+function resetOrderForm() {
+  S.cart = []; S.car = { carType: '', plate: '', phone: '' }; S.customer = null; S.custLookupFor = '';
+  const def = (S.boot && S.boot.payAccounts.find(a => a.isDefault)) || null;
+  S.pay = { method: '', account: def ? def.number : '', other: '' };
+}
+
+function viewOrder() {
+  const accs = S.boot.payAccounts;
+  if (S.pay.account !== '__other' && !accs.some(a => a.number === S.pay.account)) {
+    const def = accs.find(a => a.isDefault) || accs[0];
+    S.pay.account = def ? def.number : '';
+  }
+  $('#view').innerHTML = `
+    <div class="card">
+      <div class="sec-title">🚗 السيارة <span class="muted small" style="font-weight:500">(اختياري)</span></div>
+      <div class="car-grid">
+        <div><input id="carType" list="cartypes" placeholder="نوع السيارة" value="${esc(S.car.carType)}"></div>
+        <div><input id="plate" placeholder="اللوحة" value="${esc(S.car.plate)}"></div>
+        <div class="full"><input id="phone" type="tel" inputmode="tel" placeholder="جوال العميل (اختياري)" value="${esc(S.car.phone)}"></div>
+      </div>
+      <datalist id="cartypes">${CAR_TYPES.map(c => `<option value="${esc(c)}">`).join('')}</datalist>
+      <div id="cust"></div>
+    </div>
+    <div class="sec-title">🫖 المنتجات</div>
+    <div class="prods" id="prods"></div>
+    <div class="card" id="cart-card" style="margin-top:14px"></div>
+    <div class="card" id="pay-card"></div>
+    <div class="sendbar"><div class="in">
+      <div><div class="small" style="opacity:.8">الإجمالي</div><div class="tot" id="tot">0 ر.س</div></div>
+      <button class="btn lg" id="send">أرسل للمطبخ 🚀</button>
+    </div></div>`;
+
+  let t = null;
+  const onCar = () => {
+    S.car = { carType: $('#carType').value, plate: $('#plate').value, phone: $('#phone').value };
+    clearTimeout(t); t = setTimeout(lookupCustomer, 550);
+  };
+  ['carType', 'plate', 'phone'].forEach(id => $('#' + id).addEventListener('input', onCar));
+  $('#send').onclick = sendOrder;
+  renderProds(); renderCart(); renderPay(); renderCustomer();
+}
+
+function renderProds() {
+  const qtyOf = pid => S.cart.filter(l => l.productId === pid).reduce((s, l) => s + l.qty, 0);
+  const prods = S.boot.products;
+  $('#prods').innerHTML = prods.length ? prods.map(p => {
+    const q = qtyOf(p.id);
+    return `<button class="prod ${q ? 'has' : ''}" data-p="${esc(p.id)}">
+      ${q ? `<span class="q">${q}</span>` : ''}
+      <div class="n">${esc(p.name)}</div><div class="p">${money(p.price)}</div></button>`;
+  }).join('') : '<div class="empty">ما فيه منتجات، أضفها من الإدارة</div>';
+  $$('#prods .prod').forEach(b => b.onclick = () => addToCart(b.dataset.p));
+}
+
+function addToCart(pid, fresh) {
+  let line = !fresh && S.cart.find(l => l.productId === pid && !l.sugar && !l.note);
+  if (line) line.qty++;
+  else S.cart.push({ key: Math.random().toString(36).slice(2), productId: pid, qty: 1, sugar: '', note: '', showNote: false });
+  renderProds(); renderCart();
+}
+
+function prodById(id) { return S.boot.products.find(p => p.id === id); }
+
+function cartTotal() { return S.cart.reduce((s, l) => { const p = prodById(l.productId); return s + (p ? p.price * l.qty : 0); }, 0); }
+
+function renderCart() {
+  const el = $('#cart-card');
+  if (!S.cart.length) {
+    el.innerHTML = `<div class="muted" style="text-align:center">اضغط على المنتج عشان تضيفه للطلب 👆</div>`;
+  } else {
+    el.innerHTML = `<div class="row between"><div class="sec-title" style="margin:0">🧾 الطلب</div>
+      <button class="btn sm line" id="clr">مسح الكل</button></div>` +
+      S.cart.map(l => {
+        const p = prodById(l.productId); if (!p) return '';
+        return `<div class="cline" data-k="${l.key}">
+          <div class="row">
+            <div class="grow"><div class="b">${esc(p.name)}</div><div class="small muted">${money(p.price * l.qty)}</div></div>
+            <div class="qty"><button data-a="minus">−</button><b>${l.qty}</b><button data-a="plus">+</button></div>
+          </div>
+          ${p.sugar ? `<div class="chips" style="margin-top:8px">${SUGAR_CHIPS.map(([v, lab]) => `<button class="chip sm ${l.sugar === v ? 'on' : ''}" data-a="sugar" data-v="${v}">${lab}</button>`).join('')}</div>` : ''}
+          <div class="row wrap" style="margin-top:8px; gap:6px">
+            <button class="chip sm ${l.note ? 'on' : ''}" data-a="note">📝 ${l.note ? esc(l.note) : 'ملاحظة'}</button>
+            <button class="chip sm" data-a="split">➕ واحد بطلب مختلف</button>
+          </div>
+          ${l.showNote ? `<div class="row" style="margin-top:8px"><input data-a="noteinput" placeholder="مثلاً: بدون حليب، حار، ساخن زيادة…" value="${esc(l.note)}" maxlength="80"></div>` : ''}
+        </div>`;
+      }).join('');
+    $('#clr').onclick = () => { S.cart = []; renderProds(); renderCart(); };
+    $$('.cline', el).forEach(row => {
+      const l = S.cart.find(x => x.key === row.dataset.k);
+      $$('[data-a]', row).forEach(b => {
+        const a = b.dataset.a;
+        if (a === 'noteinput') {
+          b.addEventListener('input', () => { l.note = b.value.trim(); });
+          b.addEventListener('change', () => { l.showNote = false; renderCart(); });
+          b.addEventListener('keydown', e => { if (e.key === 'Enter') { l.showNote = false; renderCart(); } });
+          return;
+        }
+        b.onclick = () => {
+          if (a === 'plus') l.qty = Math.min(99, l.qty + 1);
+          if (a === 'minus') { l.qty--; if (l.qty < 1) S.cart = S.cart.filter(x => x !== l); }
+          if (a === 'sugar') l.sugar = b.dataset.v;
+          if (a === 'note') l.showNote = !l.showNote;
+          if (a === 'split') return addToCart(l.productId, true);
+          renderProds(); renderCart();
+          if (a === 'note' && l.showNote) { const inp = $(`.cline[data-k="${l.key}"] [data-a=noteinput]`); if (inp) inp.focus(); }
+        };
+      });
+    });
+  }
+  $('#tot').textContent = money(cartTotal());
+}
+
+function renderPay() {
+  const accs = S.boot.payAccounts;
+  const m = S.pay.method;
+  const useOther = m === 'transfer' && (S.pay.account === '__other' || !accs.length);
+  $('#pay-card').innerHTML = `
+    <div class="sec-title">💳 الدفع</div>
+    <div class="chips">
+      ${[['', 'بعدين'], ['cash', '💵 كاش'], ['card', '💳 شبكة'], ['transfer', '📲 تحويل']].map(([v, l]) => `<button class="chip ${m === v ? 'on' : ''}" data-m="${v}">${l}</button>`).join('')}
+    </div>
+    ${m === 'transfer' ? `
+      ${accs.length ? `<label>محوّل على</label><select id="acc">
+        ${accs.map(a => `<option value="${esc(a.number)}" ${S.pay.account === a.number ? 'selected' : ''}>${esc(a.label)} — ${esc(a.number)}</option>`).join('')}
+        <option value="__other" ${S.pay.account === '__other' ? 'selected' : ''}>رقم ثاني…</option></select>` : ''}
+      ${useOther ? `<label>الرقم اللي تم التحويل عليه</label><input id="accOther" inputmode="numeric" placeholder="رقم الجوال أو الآيبان" value="${esc(S.pay.other)}">` : ''}
+    ` : `<div class="small muted" style="margin-top:8px">${m ? 'الطلب بينحفظ مدفوع ✅' : 'تقدر تأكد الدفع وقت التسليم'}</div>`}`;
+  $$('#pay-card [data-m]').forEach(b => b.onclick = () => { S.pay.method = b.dataset.m; renderPay(); });
+  const acc = $('#acc');
+  if (acc) {
+    if (!S.pay.account) S.pay.account = acc.value;
+    acc.onchange = () => { S.pay.account = acc.value; renderPay(); };
+  }
+  const oth = $('#accOther');
+  if (oth) oth.oninput = () => { S.pay.other = oth.value; };
+}
+
+async function lookupCustomer() {
+  const plate = S.car.plate.trim(), phone = S.car.phone.trim();
+  const key = plate + '|' + phone;
+  if (plate.replace(/\s/g, '').length < 3 && phone.replace(/\D/g, '').length < 9) { S.customer = null; S.custLookupFor = ''; renderCustomer(); return; }
+  if (key === S.custLookupFor) return;
+  S.custLookupFor = key;
+  try {
+    const c = await call('lookupCustomer', { plate, phone });
+    if (S.custLookupFor !== key || S.view !== 'order') return;
+    S.customer = c || { isNew: true };
+    renderCustomer();
+  } catch (e) { /* مو مهم */ }
+}
+
+function renderCustomer() {
+  const el = $('#cust'); if (!el) return;
+  const c = S.customer;
+  if (!c) { el.innerHTML = ''; return; }
+  if (c.isNew) { el.innerHTML = `<div class="cust new small">🆕 عميل جديد — بينحفظ مع الطلب</div>`; return; }
+  const last = (c.lastItems || []).filter(i => prodById(i.productId));
+  el.innerHTML = `<div class="cust">
+    <div class="row between"><div class="b">⭐ عميل ${c.ordersCount >= 3 ? 'دايم' : 'سابق'}${c.name ? ' — ' + esc(c.name) : ''}</div>
+      <div class="small muted">آخر زيارة ${esc(String(c.lastAt).slice(0, 10))}</div></div>
+    <div class="row" style="gap:16px; margin-top:4px">
+      <div><span class="b">${c.ordersCount}</span> <span class="small muted">طلب</span></div>
+      <div><span class="b">${money(c.totalSpent)}</span> <span class="small muted">مدفوع</span></div>
+      ${c.carType ? `<div class="small">${esc(c.carType)}</div>` : ''}
+    </div>
+    ${last.length ? `<div class="small muted" style="margin-top:6px">آخر طلب: ${last.map(i => i.qty + '× ' + esc(prodById(i.productId).name) + (i.sugar ? ' (' + S.boot.sugar[i.sugar] + ')' : '')).join('، ')}</div>
+      <button class="btn sm dark" id="repeat" style="margin-top:8px">🔁 كرّر آخر طلب</button>` : ''}
+  </div>`;
+  if (!S.car.carType && c.carType && $('#carType')) { $('#carType').value = c.carType; S.car.carType = c.carType; }
+  if (!S.car.phone && c.phone && $('#phone')) { $('#phone').value = c.phone; S.car.phone = c.phone; }
+  const rep = $('#repeat');
+  if (rep) rep.onclick = () => {
+    S.cart = last.map(i => ({ key: Math.random().toString(36).slice(2), productId: i.productId, qty: i.qty, sugar: i.sugar || '', note: i.note || '', showNote: false }));
+    renderProds(); renderCart(); toast('تم نسخ آخر طلب');
+  };
+}
+
+async function sendOrder() {
+  if (!S.cart.length) { toast('اختر منتج أول', 'bad'); return; }
+  const pay = S.pay.method ? { method: S.pay.method } : null;
+  if (pay && pay.method === 'transfer') {
+    const acc = S.pay.account;
+    pay.transferTo = (!acc || acc === '__other') ? S.pay.other.trim() : acc;
+    if (!pay.transferTo) { toast('اكتب الرقم اللي تم التحويل عليه', 'bad'); return; }
+  }
+  const btn = $('#send'); btn.disabled = true; btn.textContent = 'جاري الإرسال…';
+  try {
+    const o = await call('createOrder', {
+      carType: S.car.carType, plate: S.car.plate, phone: S.car.phone, pay,
+      items: S.cart.map(l => ({ productId: l.productId, qty: l.qty, sugar: l.sugar, note: l.note }))
+    });
+    toast(`تم ✅ طلب رقم #${o.dayNo} راح للمطبخ`, 'ok', 3200);
+    resetOrderForm(); viewOrder();
+    S.ver = ''; poll();
+  } catch (e) {
+    toast(e.message, 'bad', 3500);
+    btn.disabled = false; btn.textContent = 'أرسل للمطبخ 🚀';
+  }
+}
+
+/* =====================================================================
+   الطلبات (مندوب السيارات)
+   ===================================================================== */
+
+function viewOrders() {
+  if (role() === 'admin' && !S._ordersInit) { S.ordersFilter = 'all'; S._ordersInit = true; }
+  $('#view').innerHTML = `
+    <div class="row wrap between" style="margin-bottom:12px">
+      <div class="chips" id="of">
+        <button class="chip" data-f="mine">طلباتي</button><button class="chip" data-f="all">الكل</button>
+      </div>
+      <div class="chips" id="os">
+        <button class="chip" data-s="active">النشطة</button><button class="chip" data-s="delivered">المسلّمة</button><button class="chip" data-s="cancelled">الملغية</button>
+      </div>
+    </div>
+    <div id="olist"></div>`;
+  $$('#of .chip').forEach(b => b.onclick = () => { S.ordersFilter = b.dataset.f; renderOrdersList(); });
+  $$('#os .chip').forEach(b => b.onclick = () => { S.ordersStatus = b.dataset.s; renderOrdersList(); });
+  renderOrdersList();
+}
+
+function renderOrdersList() {
+  const el = $('#olist'); if (!el) return;
+  $$('#of .chip').forEach(b => b.classList.toggle('on', b.dataset.f === S.ordersFilter));
+  $$('#os .chip').forEach(b => b.classList.toggle('on', b.dataset.s === S.ordersStatus));
+  if (!S.byId) { el.innerHTML = '<div class="spin"></div>'; return; }
+  const st = S.ordersStatus;
+  const rank = { ready: 0, preparing: 1, new: 2 };
+  let list = S.orders.filter(o => S.ordersFilter === 'all' || o.runnerId === me().id)
+    .filter(o => st === 'active' ? ['new', 'preparing', 'ready'].includes(o.status) : o.status === st);
+  list.sort((a, b) => st === 'active' ? (rank[a.status] - rank[b.status]) || (a.createdMs - b.createdMs) : b.createdMs - a.createdMs);
+  if (!list.length) { el.innerHTML = `<div class="empty"><div class="e">🚗</div>ما فيه طلبات هنا الحين</div>`; return; }
+  el.innerHTML = `<div class="orders">${list.map(orderCard).join('')}</div>`;
+  $$('[data-act]', el).forEach(b => b.onclick = () => orderAction(b.dataset.act, b.dataset.id));
+}
+
+function carLine(o) {
+  if (!o.carType && !o.plate) return '<span class="muted small">بدون بيانات سيارة</span>';
+  return `<span class="car">🚗 ${esc(o.carType || '')}${o.plate ? `<span class="pl">${esc(o.plate)}</span>` : ''}</span>`;
+}
+
+function itemsList(o) {
+  return `<ul class="items">${o.items.map(i => `<li><b>${i.qty}×</b> ${esc(i.name)}
+    ${i.sugar ? `<span class="tag sg">${esc(S.boot.sugar[i.sugar])}</span>` : ''}${i.note ? `<span class="tag nt">📝 ${esc(i.note)}</span>` : ''}</li>`).join('')}</ul>`;
+}
+
+function orderCard(o) {
+  const mine = o.runnerId === me().id;
+  const admin = role() === 'admin';
+  const active = ['new', 'preparing', 'ready'].includes(o.status);
+  const acts = [];
+  if (o.status === 'ready' && !o.paid) acts.push(`<button class="btn ok grow" data-act="paydeliver" data-id="${o.id}">💵 استلم وادفع</button>`);
+  if (o.status === 'ready' && o.paid) acts.push(`<button class="btn ok grow" data-act="deliver" data-id="${o.id}">✅ تم التسليم</button>`);
+  if ((o.status === 'new' || o.status === 'preparing') && !o.paid) acts.push(`<button class="btn sm ghost" data-act="pay" data-id="${o.id}">ادفع مقدّم</button>`);
+  if ((o.status === 'new' || o.status === 'preparing') && o.paid && admin) acts.push(`<button class="btn sm ghost" data-act="deliver" data-id="${o.id}">تسليم مباشر</button>`);
+  if ((active && (admin || (mine && !o.paid))) || (o.status === 'delivered' && admin)) acts.push(`<button class="btn sm line" data-act="cancel" data-id="${o.id}">إلغاء</button>`);
+  return `<div class="ocard ${o.status} ${mine ? 'mine' : ''}">
+    <div class="row between">
+      <div class="ono">#${o.dayNo}</div>
+      <div class="row" style="gap:6px">
+        <span class="pill st-${o.status}">${S.boot.status[o.status]}</span>
+        <span class="pill ${o.paid ? 'paid' : 'unpaid'}">${o.paid ? 'مدفوع · ' + esc(S.boot.pay[o.payMethod] || '') : 'غير مدفوع'}</span>
+      </div>
+    </div>
+    <div>${carLine(o)}</div>
+    ${itemsList(o)}
+    <div class="row between small">
+      <span class="b" style="font-size:17px">${money(o.total)}</span>
+      <span class="muted">${active ? `⏱ <span class="timer" data-since="${o.createdMs}">${elapsed(o.createdMs)}</span>` : clock(o.deliveredMs || o.createdMs)} · ${esc(o.runnerName)}</span>
+    </div>
+    ${o.payMethod === 'transfer' && o.transferTo ? `<div class="small muted">📲 محوّل على ${esc(o.transferTo)}</div>` : ''}
+    ${o.status === 'cancelled' ? `<div class="small" style="color:var(--bad)">سبب الإلغاء: ${esc(o.cancelReason)}</div>` : ''}
+    ${acts.length ? `<div class="row wrap">${acts.join('')}</div>` : ''}
+  </div>`;
+}
+
+function payForm(o) {
+  const accs = S.boot.payAccounts;
+  const def = accs.find(a => a.isDefault) || accs[0];
+  return `<div class="big-total">${money(o.total)}</div>
+    <div class="chips" id="pm">
+      <button type="button" class="chip on" data-m="cash">💵 كاش</button>
+      <button type="button" class="chip" data-m="card">💳 شبكة</button>
+      <button type="button" class="chip" data-m="transfer">📲 تحويل</button>
+    </div>
+    <input type="hidden" name="method" value="cash">
+    <div id="tr" class="hidden">
+      ${accs.length ? `<label>محوّل على</label><select name="account">
+        ${accs.map(a => `<option value="${esc(a.number)}" ${def && def.id === a.id ? 'selected' : ''}>${esc(a.label)} — ${esc(a.number)}</option>`).join('')}
+        <option value="__other">رقم ثاني…</option></select>` : '<input type="hidden" name="account" value="__other">'}
+      <div id="oth" class="${accs.length ? 'hidden' : ''}"><label>الرقم اللي تم التحويل عليه</label><input name="other" inputmode="numeric" placeholder="رقم الجوال أو الآيبان"></div>
+    </div>`;
+}
+
+function payFormInit(form) {
+  $$('#pm .chip', form).forEach(b => b.onclick = () => {
+    $$('#pm .chip', form).forEach(x => x.classList.toggle('on', x === b));
+    $('input[name=method]', form).value = b.dataset.m;
+    $('#tr', form).classList.toggle('hidden', b.dataset.m !== 'transfer');
+  });
+  const sel = $('select[name=account]', form);
+  if (sel) sel.onchange = () => $('#oth', form).classList.toggle('hidden', sel.value !== '__other');
+}
+
+function payPayload(d) {
+  const p = { method: d.method };
+  if (d.method === 'transfer') {
+    p.transferTo = (!d.account || d.account === '__other') ? d.other : d.account;
+    if (!p.transferTo) throw new Error('اكتب الرقم اللي تم التحويل عليه');
+  }
+  return p;
+}
+
+async function orderAction(act, id) {
+  const o = S.byId[id]; if (!o) return;
+  const refresh = () => { S.ver = ''; poll(); };
+  if (act === 'paydeliver' || act === 'pay') {
+    modal(act === 'pay' ? `دفع مقدّم — طلب #${o.dayNo}` : `استلام ودفع — طلب #${o.dayNo}`, payForm(o), {
+      okText: act === 'pay' ? 'تأكيد الدفع' : 'تأكيد الدفع والتسليم', init: payFormInit, noFocus: true,
+      onOk: async d => {
+        await call('payOrder', Object.assign({ id, deliver: act === 'paydeliver' }, payPayload(d)));
+        toast(act === 'pay' ? 'تم تسجيل الدفع ✅' : `تم تسليم طلب #${o.dayNo} ✅`, 'ok');
+        refresh();
+      }
+    });
+  } else if (act === 'deliver') {
+    try { await call('deliverOrder', { id }); toast(`تم تسليم طلب #${o.dayNo} ✅`, 'ok'); refresh(); }
+    catch (e) { toast(e.message, 'bad'); }
+  } else if (act === 'cancel') {
+    modal(`إلغاء طلب #${o.dayNo}`, `
+      ${o.paid ? '<p class="small" style="color:var(--bad)">⚠️ الطلب مدفوع، الإلغاء بيشيله من الحسابات.</p>' : ''}
+      <label>ليش تبي تلغي؟</label>
+      <div class="chips" id="rs">${['العميل غيّر رأيه', 'العميل مشى', 'طلب مكرر', 'غلط في الطلب', 'المنتج خلص'].map(r => `<button type="button" class="chip sm">${r}</button>`).join('')}</div>
+      <input name="reason" placeholder="أو اكتب السبب" style="margin-top:10px" maxlength="120">`, {
+      okText: 'ألغِ الطلب', danger: true,
+      init: f => $$('#rs .chip', f).forEach(b => b.onclick = () => { f.reason.value = b.textContent; }),
+      onOk: async d => {
+        if (!d.reason) throw new Error('اختر أو اكتب السبب');
+        await call('cancelOrder', { id, reason: d.reason });
+        toast('تم إلغاء الطلب'); refresh();
+      }
+    });
+  }
+}
+
+/* =====================================================================
+   المطبخ
+   ===================================================================== */
+
+function viewKitchen() {
+  $('#view').innerHTML = `<div class="kitchen" id="kit"></div>`;
+  renderKitchen([]);
+  try { if (navigator.wakeLock && !S.wake) navigator.wakeLock.request('screen').then(w => { S.wake = w; w.addEventListener('release', () => { S.wake = null; }); }).catch(() => {}); } catch (e) { /* مو مدعوم */ }
+}
+
+function renderKitchen(freshIds) {
+  const el = $('#kit'); if (!el) return;
+  if (!S.byId) { el.innerHTML = '<div class="spin"></div>'; return; }
+  const by = s => S.orders.filter(o => o.status === s).sort((a, b) => a.createdMs - b.createdMs);
+  const col = (title, icon, list, btn) => `<div class="kcol"><h3>${icon} ${title} <span class="cnt">${list.length}</span></h3>
+    ${list.length ? list.map(o => kCard(o, btn, freshIds.includes(o.id))).join('') : '<div class="card muted" style="text-align:center">فاضي</div>'}</div>`;
+  el.innerHTML = `<div class="kcols">
+    ${col('جديد', '🟠', by('new'), 'start')}
+    ${col('يتجهز', '🔵', by('preparing'), 'ready')}
+    ${col('جاهز ينتظر الاستلام', '🟢', by('ready'), role() === 'admin' ? 'back' : '')}
+  </div>`;
+  $$('[data-k]', el).forEach(b => b.onclick = () => kitchenAction(b.dataset.k, b.dataset.id, b));
+}
+
+function kCard(o, btn, fresh) {
+  const btns = {
+    start: `<div class="row"><button class="btn grow" data-k="preparing" data-id="${o.id}">ابدأ التجهيز</button><button class="btn ok" data-k="ready" data-id="${o.id}">جاهز ✅</button></div>`,
+    ready: `<button class="btn ok block lg" data-k="ready" data-id="${o.id}">جاهز ✅</button>`,
+    back: `<button class="btn sm line" data-k="back" data-id="${o.id}">رجّعه يتجهز</button>`
+  };
+  const since = o.status === 'ready' ? o.readyMs : o.createdMs;
+  return `<div class="ocard ${o.status} ${fresh ? 'flash' : ''}">
+    <div class="row between"><div class="ono">#${o.dayNo}</div>
+      <span class="timer" data-since="${since}" data-watch="${o.status === 'ready' ? 0 : 1}">${elapsed(since)}</span></div>
+    <div>${carLine(o)}</div>
+    ${itemsList(o)}
+    <div class="small muted">${esc(o.runnerName)}${o.kitchenName ? ' · يجهّزه ' + esc(o.kitchenName) : ''}</div>
+    ${btns[btn] || ''}
+  </div>`;
+}
+
+async function kitchenAction(status, id, btn) {
+  btn.disabled = true;
+  try {
+    await call('setStatus', { id, status });
+    const o = S.byId[id];
+    if (o) { o.status = status === 'back' ? 'preparing' : status; if (status === 'ready') o.readyMs = nowMs(); renderKitchen([]); }
+    if (status === 'ready') toast(`طلب #${o ? o.dayNo : ''} جاهز ✅`, 'ok');
+    S.ver = ''; poll();
+  } catch (e) { toast(e.message, 'bad'); btn.disabled = false; S.ver = ''; poll(); }
+}
+
+/* =====================================================================
+   الوردية
+   ===================================================================== */
+
+async function viewShift() {
+  $('#view').innerHTML = '<div class="spin"></div>';
+  try {
+    const [s, hist] = await Promise.all([call('shiftPreview'), call('listShifts')]);
+    if (S.view !== 'shift') return;
+    const trs = Object.keys(s.transfers || {});
+    $('#view').innerHTML = `
+      <div class="card">
+        <div class="sec-title">💵 ورديتي الحالية</div>
+        <div class="small muted">${s.fromAt ? 'من آخر تقفيل: ' + esc(s.fromAt) : 'من أول ما بدأت'}</div>
+        <div class="kpis" style="margin-top:10px">
+          <div class="kpi"><div class="l">الطلبات المدفوعة</div><div class="v">${s.ordersCount}</div></div>
+          <div class="kpi main"><div class="l">كاش المفروض معك</div><div class="v">${money(s.cash)}</div></div>
+          <div class="kpi"><div class="l">شبكة</div><div class="v">${money(s.card)}</div></div>
+          <div class="kpi"><div class="l">تحويل</div><div class="v">${money(s.transfer)}</div>
+            ${trs.map(k => `<div class="s">${esc(k)}: ${money(s.transfers[k])}</div>`).join('')}</div>
+        </div>
+        <label>الكاش اللي معك فعلياً</label>
+        <input id="cashA" inputmode="decimal" placeholder="0">
+        <div id="diff" class="b" style="margin-top:8px"></div>
+        <label>ملاحظة (اختياري)</label>
+        <input id="snote" maxlength="200">
+        <button class="btn dark block lg" id="close" style="margin-top:14px">قفّل الوردية</button>
+      </div>
+      <div class="sec-title">🗂 الورديات السابقة</div>
+      <div class="card">${hist.length ? hist.map(h => `<div class="list-row">
+        <div class="grow"><div class="b">${esc(h.userName)}</div><div class="small muted">${esc(h.closedAt)} · ${h.ordersCount} طلب</div></div>
+        <div style="text-align:left"><div>${money(h.cashActual)}</div>
+        <div class="small" style="color:${Number(h.diff) < 0 ? 'var(--bad)' : Number(h.diff) > 0 ? 'var(--warn)' : 'var(--ok)'}">${Number(h.diff) === 0 ? 'مطابق ✅' : (Number(h.diff) > 0 ? 'زيادة ' : 'عجز ') + money(Math.abs(h.diff))}</div></div>
+      </div>`).join('') : '<div class="muted">ما فيه ورديات سابقة</div>'}</div>`;
+    const inp = $('#cashA');
+    inp.oninput = () => {
+      const v = Number(toArDigits(inp.value));
+      if (inp.value === '' || !isFinite(v)) { $('#diff').textContent = ''; return; }
+      const d = Math.round((v - s.cash) * 100) / 100;
+      $('#diff').innerHTML = d === 0 ? '<span style="color:var(--ok)">مطابق ✅</span>' : `<span style="color:${d < 0 ? 'var(--bad)' : 'var(--warn)'}">${d < 0 ? 'عجز' : 'زيادة'} ${money(Math.abs(d))}</span>`;
+    };
+    $('#close').onclick = async () => {
+      if (inp.value === '') { toast('اكتب الكاش اللي معك', 'bad'); return; }
+      if (!(await confirmBox('تقفيل الوردية', 'متأكد؟ بعد التقفيل الحساب يبدأ من جديد.', 'قفّل'))) return;
+      try { await call('closeShift', { cashActual: toArDigits(inp.value), note: $('#snote').value }); toast('تم تقفيل الوردية ✅', 'ok'); viewShift(); }
+      catch (e) { toast(e.message, 'bad'); }
+    };
+  } catch (e) { $('#view').innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+
+/* =====================================================================
+   اللوحة
+   ===================================================================== */
+
+function presetRange(p) {
+  const t = riyadhDate(0);
+  if (p === 'today') return [t, t];
+  if (p === 'yesterday') { const y = riyadhDate(-1); return [y, y]; }
+  if (p === 'week') return [riyadhDate(-6), t];
+  if (p === 'month') return [t.slice(0, 8) + '01', t];
+  if (p === 'lastmonth') {
+    const d = new Date(t.slice(0, 8) + '01T00:00:00Z'); d.setUTCDate(0);
+    const end = d.toISOString().slice(0, 10); return [end.slice(0, 8) + '01', end];
+  }
+  return [S.dash.from || t, S.dash.to || t];
+}
+
+function viewDash() {
+  const presets = [['today', 'اليوم'], ['yesterday', 'أمس'], ['week', 'آخر ٧ أيام'], ['month', 'هالشهر'], ['lastmonth', 'الشهر اللي فات'], ['custom', 'فترة']];
+  $('#view').innerHTML = `
+    <div class="tabs" id="dp">${presets.map(([v, l]) => `<button class="chip ${S.dash.preset === v ? 'on' : ''}" data-p="${v}">${l}</button>`).join('')}</div>
+    <div id="dcustom" class="card ${S.dash.preset === 'custom' ? '' : 'hidden'}"><div class="grid2">
+      <div><label>من</label><input type="date" id="df" value="${S.dash.from || riyadhDate(0)}"></div>
+      <div><label>إلى</label><input type="date" id="dt" value="${S.dash.to || riyadhDate(0)}"></div></div>
+      <button class="btn block" id="dgo" style="margin-top:10px">اعرض</button></div>
+    <div id="dbody"><div class="spin"></div></div>`;
+  $$('#dp .chip').forEach(b => b.onclick = () => { S.dash.preset = b.dataset.p; viewDash(); });
+  $('#dgo').onclick = () => { S.dash.from = $('#df').value; S.dash.to = $('#dt').value; loadDash(); };
+  loadDash();
+}
+
+function bars(rows, fmt) {
+  const max = Math.max.apply(null, rows.map(r => r.v).concat([0.0001]));
+  return `<div class="bars">${rows.map(r => `<div class="br"><div class="bl"><span>${esc(r.l)}</span><span class="b">${fmt ? fmt(r.v) : num(r.v)}${r.s ? ` <span class="muted small" style="font-weight:500">${esc(r.s)}</span>` : ''}</span></div>
+    <div class="bt"><div class="bf" style="width:${Math.max(2, r.v / max * 100)}%"></div></div></div>`).join('')}</div>`;
+}
+
+async function loadDash() {
+  const [from, to] = presetRange(S.dash.preset);
+  const el = $('#dbody'); el.innerHTML = '<div class="spin"></div>';
+  try {
+    const d = await call('dashboard', { from, to });
+    if (S.view !== 'dash') return;
+    const cls = v => v > 0 ? 'pos' : v < 0 ? 'neg' : '';
+    const margin = d.revenue ? Math.round(d.gross / d.revenue * 100) : 0;
+    const prods = Object.keys(d.products).map(k => Object.assign({ name: k }, d.products[k])).sort((a, b) => b.total - a.total);
+    const hours = Object.keys(d.hours).sort().map(h => ({ l: h + ':00', v: d.hours[h].total, s: d.hours[h].count + ' طلب' }));
+    const days = Object.keys(d.days).sort().map(k => ({ l: k.slice(5), v: d.days[k].total, s: 'ربح ' + num(d.days[k].profit) }));
+    const runners = Object.keys(d.runners).map(k => ({ l: k, v: d.runners[k].total, s: d.runners[k].count + ' طلب' })).sort((a, b) => b.v - a.v);
+    const kitchen = Object.keys(d.kitchen).map(k => ({ l: k, v: d.kitchen[k].count, s: d.kitchen[k].avgPrep ? 'متوسط ' + d.kitchen[k].avgPrep + ' د' : '' }));
+    const payRows = Object.keys(d.pay).filter(k => d.pay[k].count).map(k => ({ l: S.boot.pay[k] || k, v: d.pay[k].total, s: d.pay[k].count + ' طلب' }));
+    const trRows = Object.keys(d.transfers).map(k => ({ l: k, v: d.transfers[k] }));
+    const expRows = Object.keys(d.expenseCats).map(k => ({ l: k, v: d.expenseCats[k] })).sort((a, b) => b.v - a.v);
+    el.innerHTML = `
+      <div class="small muted" style="margin:0 2px 10px">${from === to ? from : from + ' ← ' + to}</div>
+      <div class="kpis">
+        <div class="kpi main"><div class="l">صافي الربح</div><div class="v">${money(d.net)}</div><div class="s">بعد التكلفة والمصاريف</div></div>
+        <div class="kpi"><div class="l">الإيراد</div><div class="v">${money(d.revenue)}</div><div class="s">${d.orders} طلب مدفوع</div></div>
+        <div class="kpi"><div class="l">تكلفة المنتجات</div><div class="v">${money(d.cost)}</div><div class="s">هامش الربح ${margin}%</div></div>
+        <div class="kpi"><div class="l">الربح قبل المصاريف</div><div class="v ${cls(d.gross)}">${money(d.gross)}</div></div>
+        <div class="kpi"><div class="l">المصاريف</div><div class="v">${money(d.expenses)}</div></div>
+        <div class="kpi"><div class="l">متوسط الطلب</div><div class="v">${money(d.avg)}</div><div class="s">${num(d.items)} منتج مباع</div></div>
+        <div class="kpi"><div class="l">متوسط التجهيز</div><div class="v">${d.avgPrepMin ? d.avgPrepMin + ' د' : '—'}</div></div>
+        <div class="kpi"><div class="l">الملغية</div><div class="v ${d.cancelled ? 'neg' : ''}">${d.cancelled}</div><div class="s">${money(d.cancelledValue)}</div></div>
+        ${d.openUnpaid ? `<div class="kpi"><div class="l">طلبات ما انقبضت</div><div class="v neg">${d.openUnpaid}</div><div class="s">${money(d.openUnpaidValue)}</div></div>` : ''}
+      </div>
+      ${d.orders ? `<div class="dash-grid">
+        <div class="card"><div class="sec-title">🫖 المنتجات</div>
+          <table><tr><th>المنتج</th><th class="n">الكمية</th><th class="n">المبيعات</th><th class="n">الربح</th></tr>
+          ${prods.map(p => `<tr><td>${esc(p.name)}</td><td class="n">${num(p.qty)}</td><td class="n">${num(p.total)}</td><td class="n">${num(p.profit)}</td></tr>`).join('')}</table></div>
+        <div class="card"><div class="sec-title">💳 طرق الدفع</div>${bars(payRows, money)}
+          ${trRows.length ? `<div class="sec-title" style="margin-top:14px">📲 التحويلات حسب الرقم</div>${bars(trRows, money)}` : ''}</div>
+        ${days.length > 1 ? `<div class="card"><div class="sec-title">📅 حسب اليوم</div>${bars(days, money)}</div>` : ''}
+        <div class="card"><div class="sec-title">🕐 أوقات الزحمة</div>${bars(hours, money)}</div>
+        <div class="card"><div class="sec-title">👤 مناديب السيارات</div>${bars(runners, money)}
+          ${kitchen.length ? `<div class="sec-title" style="margin-top:14px">🫖 المطبخ</div>${bars(kitchen, v => v + ' طلب')}` : ''}</div>
+        <div class="card"><div class="sec-title">⭐ العملاء</div>
+          <div class="row" style="gap:18px; margin-bottom:8px"><div><span class="b">${d.customers.newOnes}</span> <span class="small muted">جديد</span></div>
+          <div><span class="b">${d.customers.returning}</span> <span class="small muted">راجع</span></div></div>
+          ${d.customers.top.length ? `<table><tr><th>العميل</th><th class="n">طلبات</th><th class="n">المبلغ</th></tr>
+          ${d.customers.top.map(c => `<tr><td>${esc(c.name || c.carType || '')} ${c.plate ? `<span class="small muted">${esc(c.plate)}</span>` : ''}</td><td class="n">${c.count}</td><td class="n">${num(c.total)}</td></tr>`).join('')}</table>` : '<div class="muted small">ما فيه عملاء مسجلين في هالفترة</div>'}</div>
+        ${expRows.length ? `<div class="card"><div class="sec-title">🧾 المصاريف</div>${bars(expRows, money)}</div>` : ''}
+      </div>` : `<div class="empty"><div class="e">📊</div>ما فيه طلبات مدفوعة في هالفترة</div>`}`;
+  } catch (e) { el.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+
+/* =====================================================================
+   الإدارة
+   ===================================================================== */
+
+function viewAdmin() {
+  const tabs = [['products', '🫖 المنتجات'], ['users', '👥 الموظفين'], ['accounts', '📲 حسابات التحويل'], ['expenses', '🧾 المصاريف'],
+    ['customers', '⭐ العملاء'], ['settings', '⚙️ الإعدادات'], ['log', '📜 السجل']];
+  if (isSuper()) tabs.push(['trucks', '🚚 الفروع']);
+  $('#view').innerHTML = `<div class="tabs" id="at">${tabs.map(([v, l]) => `<button class="chip ${S.adminTab === v ? 'on' : ''}" data-t="${v}">${l}</button>`).join('')}</div><div id="abody"></div>`;
+  $$('#at .chip').forEach(b => b.onclick = () => { S.adminTab = b.dataset.t; viewAdmin(); });
+  const fn = { products: admProducts, users: admUsers, accounts: admAccounts, expenses: admExpenses, customers: admCustomers, settings: admSettings, log: admLog, trucks: admTrucks }[S.adminTab];
+  $('#abody').innerHTML = '<div class="spin"></div>';
+  fn().catch(e => { $('#abody').innerHTML = `<div class="empty">${esc(e.message)}</div>`; });
+}
+
+/* ---- المنتجات ---- */
+async function admProducts() {
+  const list = await call('listProducts');
+  $('#abody').innerHTML = `
+    <div class="row between" style="margin-bottom:10px"><div class="muted small">التكلفة هي تكلفة الكوب أو الحبة (المواد الخام)</div>
+      <button class="btn sm" id="add">➕ منتج</button></div>
+    <div class="card">${list.length ? list.map(p => {
+      const m = p.price ? Math.round((p.price - p.cost) / p.price * 100) : 0;
+      return `<div class="list-row">
+        <div class="grow"><div class="b">${esc(p.name)} ${p.active ? '' : '<span class="pill st-cancelled">موقوف</span>'} ${p.sugar ? '<span class="tag sg">سكر</span>' : ''}</div>
+          <div class="small muted">بيع ${money(p.price)} · تكلفة ${money(p.cost)} · ربح ${money(p.price - p.cost)} (${m}%)</div></div>
+        <button class="btn sm line" data-e="${esc(p.id)}">تعديل</button></div>`;
+    }).join('') : '<div class="muted">ما فيه منتجات</div>'}</div>`;
+  const edit = p => {
+    p = p || { name: '', price: '', cost: '', sugar: true, active: true, sort: list.length + 1 };
+    modal(p.id ? 'تعديل منتج' : 'منتج جديد', `
+      <label>اسم المنتج</label><input name="name" value="${esc(p.name)}" maxlength="40">
+      <div class="grid2"><div><label>سعر البيع (ر.س)</label><input name="price" inputmode="decimal" value="${esc(p.price)}"></div>
+      <div><label>التكلفة (ر.س)</label><input name="cost" inputmode="decimal" value="${esc(p.cost)}"></div></div>
+      <label>الترتيب في الشاشة</label><input name="sort" inputmode="numeric" value="${esc(p.sort)}">
+      <label class="check"><input type="checkbox" name="sugar" ${p.sugar ? 'checked' : ''}> يظهر له خيارات السكر</label>
+      <label class="check"><input type="checkbox" name="active" ${p.active ? 'checked' : ''}> متوفر للبيع</label>`, {
+      onOk: async d => { await call('saveProduct', Object.assign({ id: p.id }, d)); toast('تم الحفظ ✅', 'ok'); await reloadBoot(); admProducts(); }
+    });
+  };
+  $('#add').onclick = () => edit();
+  $$('[data-e]').forEach(b => b.onclick = () => edit(list.find(x => x.id === b.dataset.e)));
+}
+
+/* ---- الموظفين ---- */
+async function admUsers() {
+  const list = await call('listUsers');
+  const roleOpts = Object.keys(S.boot.roles).filter(r => r !== 'super' || isSuper());
+  $('#abody').innerHTML = `
+    <div class="row between" style="margin-bottom:10px"><div class="muted small">كل موظف يدخل برمزه الخاص (٤-٦ أرقام)</div>
+      <button class="btn sm" id="add">➕ موظف</button></div>
+    <div class="card">${list.map(u => `<div class="list-row">
+      <div class="grow"><div class="b">${esc(u.name)} ${u.id === me().id ? '<span class="small muted">(أنت)</span>' : ''} ${u.active ? '' : '<span class="pill st-cancelled">موقوف</span>'}</div>
+        <div class="small muted">${esc(u.roleName)}</div></div>
+      <button class="btn sm line" data-e="${esc(u.id)}">تعديل</button></div>`).join('')}</div>
+    <div class="card small muted">💡 الأدمن يشوف كل شي ويعدّل. مندوب السيارات ياخذ الطلبات ويقبض. المطبخ يجهّز الطلبات بس.
+      لو تبون أدمن واحد بس، غيّروا صلاحية الثاني لـ«مندوب السيارات».</div>`;
+  const edit = u => {
+    u = u || { name: '', role: 'runner', active: true };
+    modal(u.id ? 'تعديل موظف' : 'موظف جديد', `
+      <label>الاسم</label><input name="name" value="${esc(u.name)}" maxlength="40">
+      <label>الصلاحية</label><select name="role">${roleOpts.map(r => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${esc(S.boot.roles[r])}</option>`).join('')}</select>
+      <label>رمز الدخول ${u.id ? '<span class="small">(خلّه فاضي عشان يبقى زي ما هو)</span>' : ''}</label>
+      <input name="pin" inputmode="numeric" maxlength="6" placeholder="٤-٦ أرقام">
+      <label class="check"><input type="checkbox" name="active" ${u.active ? 'checked' : ''}> مفعّل (يقدر يدخل)</label>`, {
+      onOk: async d => { await call('saveUser', Object.assign({ id: u.id }, d, { pin: toArDigits(d.pin) })); toast('تم الحفظ ✅', 'ok'); admUsers(); }
+    });
+  };
+  $('#add').onclick = () => edit();
+  $$('[data-e]').forEach(b => b.onclick = () => edit(list.find(x => x.id === b.dataset.e)));
+}
+
+/* ---- حسابات التحويل ---- */
+async function admAccounts() {
+  const list = await call('listPayAccounts');
+  $('#abody').innerHTML = `
+    <div class="row between" style="margin-bottom:10px"><div class="muted small">الحساب الافتراضي يتختار تلقائياً لما المندوب يختار «تحويل»</div>
+      <button class="btn sm" id="add">➕ حساب</button></div>
+    <div class="card">${list.length ? list.map(a => `<div class="list-row">
+      <div class="grow"><div class="b">${esc(a.label)} ${a.isDefault ? '<span class="pill paid">افتراضي</span>' : ''} ${a.active ? '' : '<span class="pill st-cancelled">موقوف</span>'}</div>
+        <div class="small muted" style="direction:ltr; text-align:right">${esc(a.number)}</div></div>
+      <button class="btn sm line" data-e="${esc(a.id)}">تعديل</button></div>`).join('') : '<div class="muted">ما فيه حسابات. أضف رقم الجوال أو الآيبان اللي يحوّلون عليه.</div>'}</div>`;
+  const edit = a => {
+    a = a || { label: '', number: '', isDefault: !list.length, active: true };
+    modal(a.id ? 'تعديل حساب' : 'حساب تحويل جديد', `
+      <label>اسم الحساب</label><input name="label" value="${esc(a.label)}" placeholder="مثلاً: الراجحي - أبو فلان" maxlength="40">
+      <label>الرقم (جوال أو آيبان)</label><input name="number" value="${esc(a.number)}" inputmode="numeric" maxlength="40">
+      <label class="check"><input type="checkbox" name="isDefault" ${a.isDefault ? 'checked' : ''}> الحساب الافتراضي</label>
+      <label class="check"><input type="checkbox" name="active" ${a.active ? 'checked' : ''}> مفعّل</label>
+      ${a.id ? '<button type="button" class="btn sm bad" id="del">حذف الحساب</button>' : ''}`, {
+      init: f => { const del = $('#del', f); if (del) del.onclick = async () => { await call('deletePayAccount', { id: a.id }); $('#modal-root').innerHTML = ''; toast('تم الحذف'); await reloadBoot(); admAccounts(); }; },
+      onOk: async d => { await call('savePayAccount', Object.assign({ id: a.id }, d)); toast('تم الحفظ ✅', 'ok'); await reloadBoot(); admAccounts(); }
+    });
+  };
+  $('#add').onclick = () => edit();
+  $$('[data-e]').forEach(b => b.onclick = () => edit(list.find(x => x.id === b.dataset.e)));
+}
+
+/* ---- المصاريف ---- */
+async function admExpenses() {
+  S.exp = S.exp || { from: riyadhDate(0).slice(0, 8) + '01', to: riyadhDate(0) };
+  const list = await call('listExpenses', S.exp);
+  const total = list.reduce((s, e) => s + e.amount, 0);
+  $('#abody').innerHTML = `
+    <div class="card">
+      <div class="sec-title">➕ مصروف جديد</div>
+      <div class="muted small" style="margin-bottom:6px">المصاريف العامة زي الغاز والإيجار والرواتب. تكلفة المنتجات تنحسب لحالها من سعر التكلفة.</div>
+      <div class="grid2">
+        <div><label>البند</label><select id="ecat">${S.boot.expenseCats.map(c => `<option>${esc(c)}</option>`).join('')}</select></div>
+        <div><label>المبلغ (ر.س)</label><input id="eamt" inputmode="decimal"></div>
+        <div><label>التاريخ</label><input type="date" id="edate" value="${riyadhDate(0)}"></div>
+        <div><label>ملاحظة</label><input id="enote" maxlength="120"></div>
+      </div>
+      <button class="btn block" id="eadd" style="margin-top:12px">أضف المصروف</button>
+    </div>
+    <div class="card">
+      <div class="grid2"><div><label>من</label><input type="date" id="xf" value="${S.exp.from}"></div><div><label>إلى</label><input type="date" id="xt" value="${S.exp.to}"></div></div>
+      <div class="row between" style="margin-top:10px"><div class="b">الإجمالي: ${money(total)}</div><button class="btn sm ghost" id="xgo">اعرض</button></div>
+      ${list.map(e => `<div class="list-row"><div class="grow"><div class="b">${esc(e.category)} — ${money(e.amount)}</div>
+        <div class="small muted">${esc(e.date)}${e.note ? ' · ' + esc(e.note) : ''} · ${esc(e.userName)}</div></div>
+        <button class="btn sm line" data-d="${esc(e.id)}">حذف</button></div>`).join('') || '<div class="muted" style="margin-top:10px">ما فيه مصاريف في هالفترة</div>'}
+    </div>`;
+  $('#eadd').onclick = async () => {
+    try {
+      await call('saveExpense', { category: $('#ecat').value, amount: toArDigits($('#eamt').value), date: $('#edate').value, note: $('#enote').value });
+      toast('تم إضافة المصروف ✅', 'ok'); admExpenses();
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+  $('#xgo').onclick = () => { S.exp = { from: $('#xf').value, to: $('#xt').value }; admExpenses(); };
+  $$('[data-d]').forEach(b => b.onclick = async () => {
+    if (!(await confirmBox('حذف مصروف', 'متأكد تبي تحذفه؟', 'حذف', true))) return;
+    try { await call('deleteExpense', { id: b.dataset.d }); toast('تم الحذف'); admExpenses(); } catch (e) { toast(e.message, 'bad'); }
+  });
+}
+
+/* ---- العملاء ---- */
+function waLink(phone) { const p = String(phone || '').replace(/\D/g, ''); if (!p) return ''; return 'https://wa.me/' + (p.charAt(0) === '0' ? '966' + p.slice(1) : p); }
+
+async function admCustomers(q) {
+  q = q === undefined ? (S.custQ || '') : q; S.custQ = q;
+  const list = await call('listCustomers', { q });
+  $('#abody').innerHTML = `
+    <div class="card"><input id="cq" placeholder="🔎 ابحث باللوحة أو الجوال أو نوع السيارة" value="${esc(q)}"></div>
+    <div class="small muted" style="margin:0 2px 8px">${list.length} عميل · مرتّبين حسب المبلغ المدفوع</div>
+    <div class="card">${list.length ? list.map(c => `<div class="list-row">
+      <div class="grow"><div class="b">${esc(c.name || c.carType || 'عميل')} ${c.plate ? `<span class="car"><span class="pl">${esc(c.plate)}</span></span>` : ''}</div>
+        <div class="small muted">${c.ordersCount} طلب · ${money(c.totalSpent)} · آخر زيارة ${esc(String(c.lastAt).slice(0, 10))}</div>
+        ${c.phone ? `<div class="small"><a href="tel:${esc(c.phone)}">📞 ${esc(c.phone)}</a> · <a href="${waLink(c.phone)}" target="_blank">واتساب</a></div>` : ''}</div>
+      <button class="btn sm line" data-e="${esc(c.id)}">تعديل</button></div>`).join('') : '<div class="muted">ما فيه عملاء</div>'}</div>`;
+  let t;
+  $('#cq').oninput = e => { clearTimeout(t); t = setTimeout(() => admCustomers(e.target.value).then(() => { const i = $('#cq'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }), 500); };
+  $$('[data-e]').forEach(b => b.onclick = () => {
+    const c = list.find(x => x.id === b.dataset.e);
+    modal('تعديل عميل', `
+      <label>الاسم</label><input name="name" value="${esc(c.name)}" maxlength="40">
+      <label>الجوال</label><input name="phone" type="tel" value="${esc(c.phone)}">
+      <label>نوع السيارة</label><input name="carType" value="${esc(c.carType)}" maxlength="40">`, {
+      onOk: async d => { await call('saveCustomer', Object.assign({ id: c.id }, d)); toast('تم الحفظ ✅', 'ok'); admCustomers(); }
+    });
+  });
+}
+
+/* ---- الإعدادات ---- */
+async function admSettings() {
+  const st = S.boot.settings;
+  $('#abody').innerHTML = `
+    <div class="card">
+      <label>اسم الفود ترك</label><input id="tn" value="${esc(S.boot.truck.name)}" maxlength="40">
+      <label>تنبيه التأخير في المطبخ بعد (دقائق)</label><input id="am" inputmode="numeric" value="${esc(st.alertMinutes)}">
+      <button class="btn block" id="sv" style="margin-top:14px">حفظ</button>
+    </div>
+    <div class="card">
+      <div class="sec-title">🔑 رمز دخولي</div>
+      <input id="np" inputmode="numeric" maxlength="6" placeholder="الرمز الجديد (٤-٦ أرقام)">
+      <button class="btn block ghost" id="cp" style="margin-top:10px">غيّر رمزي</button>
+    </div>
+    ${S.boot.sheetUrl ? `<div class="card"><div class="sec-title">📄 قاعدة البيانات</div>
+      <div class="small muted" style="margin-bottom:10px">كل البيانات محفوظة في جوجل شيت وتقدر تفتحه وتنزّله إكسل.</div>
+      <a class="btn block line" href="${esc(S.boot.sheetUrl)}" target="_blank">افتح الشيت</a></div>` : ''}`;
+  $('#sv').onclick = async () => {
+    try { await call('saveSettings', { truckName: $('#tn').value, alertMinutes: toArDigits($('#am').value) }); await reloadBoot(); toast('تم الحفظ ✅', 'ok'); }
+    catch (e) { toast(e.message, 'bad'); }
+  };
+  $('#cp').onclick = async () => {
+    try { await call('changeMyPin', { pin: toArDigits($('#np').value) }); $('#np').value = ''; toast('تم تغيير الرمز ✅', 'ok'); }
+    catch (e) { toast(e.message, 'bad'); }
+  };
+}
+
+/* ---- السجل ---- */
+async function admLog() {
+  const list = await call('listLog');
+  $('#abody').innerHTML = `<div class="card">${list.length ? list.map(l => `<div class="list-row">
+    <div class="grow"><div><span class="b">${esc(l.action)}</span> · ${esc(l.userName)}</div><div class="small muted">${esc(l.details)}</div></div>
+    <div class="small muted" style="white-space:nowrap">${esc(String(l.ts).slice(5, 16))}</div></div>`).join('') : '<div class="muted">السجل فاضي</div>'}</div>`;
+}
+
+/* ---- الفروع ---- */
+async function admTrucks() {
+  const list = await call('listTrucks');
+  $('#abody').innerHTML = `
+    <div class="row between" style="margin-bottom:10px"><div class="muted small">كل فرع حساباته وموظفينه ومنتجاته منفصلة</div>
+      <button class="btn sm" id="add">➕ فرع</button></div>
+    <div class="card">${list.map(t => `<div class="list-row">
+      <div class="grow"><div class="b">🚚 ${esc(t.name)} ${t.id === S.truckId ? '<span class="pill paid">الحالي</span>' : ''} ${t.active ? '' : '<span class="pill st-cancelled">موقوف</span>'}</div>
+        <div class="small muted">${t.users} موظف</div></div>
+      ${t.id !== S.truckId ? `<button class="btn sm ghost" data-g="${esc(t.id)}">انتقل</button>` : ''}
+      <button class="btn sm line" data-e="${esc(t.id)}">تعديل</button></div>`).join('')}</div>`;
+  $('#add').onclick = () => modal('فرع جديد', `
+    <label>اسم الفرع</label><input name="name" maxlength="40">
+    <label>اسم أدمن الفرع</label><input name="adminName" maxlength="40">
+    <label>رمز دخول الأدمن</label><input name="adminPin" inputmode="numeric" maxlength="6" placeholder="٤-٦ أرقام">
+    <label class="check"><input type="checkbox" name="copyProducts" checked> انسخ المنتجات والأسعار من الفرع الحالي</label>`, {
+    onOk: async d => { await call('saveTruck', Object.assign({}, d, { adminPin: toArDigits(d.adminPin) })); toast('تم إنشاء الفرع ✅', 'ok'); await reloadBoot(); renderShell(); go('admin'); }
+  });
+  $$('[data-e]').forEach(b => b.onclick = () => {
+    const t = list.find(x => x.id === b.dataset.e);
+    modal('تعديل فرع', `<label>اسم الفرع</label><input name="name" value="${esc(t.name)}" maxlength="40">
+      <label class="check"><input type="checkbox" name="active" ${t.active ? 'checked' : ''}> الفرع شغّال</label>`, {
+      onOk: async d => { await call('saveTruck', Object.assign({ id: t.id }, d)); toast('تم الحفظ ✅', 'ok'); await reloadBoot(); renderShell(); go('admin'); }
+    });
+  });
+  $$('[data-g]').forEach(b => b.onclick = () => { S.truckId = b.dataset.g; localStorage.setItem('tt_truck', S.truckId); resetOrderForm(); boot(); });
+}
+
+/* ---------------- البداية ---------------- */
+resetOrderForm();
+if (S.token) boot(); else renderLogin();
+</script>
