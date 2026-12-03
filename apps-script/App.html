@@ -88,7 +88,7 @@ function enterCls(id) { if (SEEN.has(id)) return ''; SEEN.add(id); return S.byId
 const $ = (sel, el) => (el || document).querySelector(sel);
 const $$ = (sel, el) => Array.from((el || document).querySelectorAll(sel));
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
-function money(n) { n = Math.round((Number(n) || 0) * 100) / 100; return n.toLocaleString('en-US', { maximumFractionDigits: 2 }) + ' ر.س'; }
+function money(n) { n = Math.round((Number(n) || 0) * 100) / 100; return '\u2066' + n.toLocaleString('en-US', { maximumFractionDigits: 2 }) + '\u2069 ر.س'; }
 function num(n) { return (Math.round((Number(n) || 0) * 100) / 100).toLocaleString('en-US', { maximumFractionDigits: 2 }); }
 function nowMs() { return Date.now() + S.offset; }
 function riyadhDate(addDays) { return new Date(nowMs() + 3 * 3600e3 + (addDays || 0) * 864e5).toISOString().slice(0, 10); }
@@ -145,6 +145,7 @@ document.addEventListener('pointerdown', unlockAudio);
 function beep(kind) {
   if (navigator.vibrate) navigator.vibrate(kind === 'ready' ? [200, 100, 200] : [300]);
   if (!S.sound || !actx) return;
+  try {
   const tones = kind === 'ready' ? [880, 1175, 1568] : [660, 880, 660, 880];
   tones.forEach((f, i) => {
     const o = actx.createOscillator(), g = actx.createGain();
@@ -155,6 +156,7 @@ function beep(kind) {
     g.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
     o.start(t); o.stop(t + 0.17);
   });
+  } catch (e) { /* المتصفح منع الصوت */ }
 }
 
 /* ---------------- المودال ---------------- */
@@ -417,7 +419,7 @@ setInterval(() => {
 function resetOrderForm() {
   S.cart = []; S.car = { carType: '', plate: '', phone: '' }; S.customer = null; S.custLookupFor = '';
   const def = (S.boot && S.boot.payAccounts.find(a => a.isDefault)) || null;
-  S.pay = { method: '', account: def ? def.number : '', other: '' };
+  S.pay = { method: 'cash', account: def ? def.number : '', other: '' };
 }
 
 function viewOrder() {
@@ -535,14 +537,14 @@ function renderPay() {
   $('#pay-card').innerHTML = `
     ${stitle('wallet', 'الدفع')}
     <div class="chips">
-      ${[['', 'بعدين', 'clock'], ['cash', 'كاش', 'cash'], ['card', 'شبكة', 'card'], ['transfer', 'تحويل', 'phone']].map(([v, l, i]) => `<button class="chip ${m === v ? 'on' : ''}" data-m="${v}">${ic(i)}${l}</button>`).join('')}
+      ${[['cash', 'كاش', 'cash'], ['card', 'شبكة', 'card'], ['transfer', 'تحويل', 'phone']].map(([v, l, i]) => `<button class="chip ${m === v ? 'on' : ''}" data-m="${v}">${ic(i)}${l}</button>`).join('')}
     </div>
     ${m === 'transfer' ? `
       ${accs.length ? `<label>محوّل على</label><select id="acc">
         ${accs.map(a => `<option value="${esc(a.number)}" ${S.pay.account === a.number ? 'selected' : ''}>${esc(a.label)} — ${esc(a.number)}</option>`).join('')}
         <option value="__other" ${S.pay.account === '__other' ? 'selected' : ''}>رقم ثاني…</option></select>` : ''}
       ${useOther ? `<label>الرقم اللي تم التحويل عليه</label><input id="accOther" inputmode="numeric" placeholder="رقم الجوال أو الآيبان" value="${esc(S.pay.other)}">` : ''}
-    ` : `<div class="small muted" style="margin-top:8px">${m ? 'الطلب بينحفظ مدفوع' : 'تقدر تأكد الدفع وقت التسليم'}</div>`}`;
+    ` : ''}`;
   $$('#pay-card [data-m]').forEach(b => b.onclick = () => { S.pay.method = b.dataset.m; renderPay(); });
   const acc = $('#acc');
   if (acc) {
@@ -595,8 +597,9 @@ function renderCustomer() {
 
 async function sendOrder() {
   if (!S.cart.length) { toast('اختر منتج أول', 'bad'); return; }
-  const pay = S.pay.method ? { method: S.pay.method } : null;
-  if (pay && pay.method === 'transfer') {
+  if (!S.pay.method) { toast('اختر طريقة الدفع', 'bad'); return; }
+  const pay = { method: S.pay.method };
+  if (pay.method === 'transfer') {
     const acc = S.pay.account;
     pay.transferTo = (!acc || acc === '__other') ? S.pay.other.trim() : acc;
     if (!pay.transferTo) { toast('اكتب الرقم اللي تم التحويل عليه', 'bad'); return; }

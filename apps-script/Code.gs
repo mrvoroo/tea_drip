@@ -566,8 +566,8 @@ const ACTIONS = {
     const plate = clean_(digits_(p.plate), 20);
     const plateKey = normPlate_(plate);
     const phone = normPhone_(p.phone).slice(0, 15);
-    let pay = null;
-    if (p.pay && p.pay.method) pay = { method: p.pay.method, to: validPay_(ctx, p.pay.method, p.pay.transferTo) };
+    if (!p.pay || !p.pay.method) throw err_('اختر طريقة الدفع: كاش أو شبكة أو تحويل');
+    const pay = { method: p.pay.method, to: validPay_(ctx, p.pay.method, p.pay.transferTo) };
     const lastItems = JSON.stringify(lines.map(function (l) { return { productId: l.productId, qty: l.qty, sugar: l.sugar, note: l.note }; }));
 
     const out = withLock_(function () {
