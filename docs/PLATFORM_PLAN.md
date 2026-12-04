@@ -1,12 +1,14 @@
-# 🚚 خطة تحويل النظام لبلاتفورم للفود تراكس
+# 🚚 iTruckz — خطة تحويل النظام لبلاتفورم للفود تراكس
 
 الفكرة: أي فود ترك تدخل على الدومين، تعمل حساب، وتاخد رابط خاص بيها بالشكل ده:
 
 ```
-truckname.yourdomain.com
+truckname.itruckz.com
 ```
 
 وتبدأ تشتغل على السيستم في نفس اللحظة.
+
+> اسم المنصة: **iTruckz**. الدومين المكتوب هنا (itruckz.com) مثال لحد ما نتأكد إنه متاح ونحجزه.
 
 ---
 
@@ -32,7 +34,7 @@ truckname.yourdomain.com
 | الجزء | الأداة | التكلفة في الأول |
 |---|---|---|
 | الواجهة والباك اند | Next.js | مجاني |
-| الاستضافة والسب دومينز | Vercel (أو Cloudflare) مع wildcard domain `*.yourdomain.com` | 0 لـ 20 دولار في الشهر |
+| الاستضافة والسب دومينز | Vercel (أو Cloudflare) مع wildcard domain `*.itruckz.com` | 0 لـ 20 دولار في الشهر |
 | الداتابيز + تسجيل الدخول + التحديث اللحظي | Supabase (Postgres + Auth + Realtime) | 0 لـ 25 دولار في الشهر |
 | الشغل بدون نت | PWA + IndexedDB | مجاني |
 | الدفع والاشتراكات (السعودية) | Moyasar أو Tap | نسبة على كل عملية |
@@ -43,10 +45,10 @@ truckname.yourdomain.com
 ### الستراكشر
 
 ```
-yourdomain.com              ← صفحة البيع + التسجيل + الأسعار
-app.yourdomain.com          ← لوحة تحكمك انت (Super Admin): كل العملاء والاشتراكات والدخل
-truckname.yourdomain.com    ← سيستم الترك (كاشير، مطبخ، حسابات)
-truckname.yourdomain.com/menu ← صفحة الزبون العامة: المنيو والموقع والطلب المسبق
+itruckz.com              ← صفحة البيع + التسجيل + الأسعار
+app.itruckz.com          ← لوحة تحكمك انت (Super Admin): كل العملاء والاشتراكات والدخل
+truckname.itruckz.com    ← سيستم الترك (كاشير، مطبخ، حسابات)
+truckname.itruckz.com/menu ← صفحة الزبون العامة: المنيو والموقع والطلب المسبق
 ```
 
 - **داتابيز واحدة لكل العملاء**، وكل جدول فيه عمود `tenant_id`.
